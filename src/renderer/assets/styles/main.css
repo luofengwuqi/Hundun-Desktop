@@ -10,6 +10,28 @@
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/* ========== 中文像素字体 (决策76) ==========
+   Fusion Pixel Font 12px (SIL OFL 1.1, https://github.com/TakWolf/fusion-pixel-font)
+   12x12 点阵中文字形, 笔画 1 点宽, 与 Press Start 2P 同属点阵字体。
+   选 12px 而不是 10px: 界面小字集中在 12px 一档, 12px 设计在 12px 字号下
+   正好 1 点 = 1 CSS 像素 (无缩放), 笔画不发虚; 10px 设计在 11~12px 会被
+   抗锯齿抹成灰边, 小字看着"糊"。
+   只覆盖 CJK 区段: 拉丁字母与数字仍交给各元素原有的字体 (多为 Press Start 2P
+   或系统无衬线), 这样"换中文字体"不会顺带改掉英文与数字的宽度, 排版不位移。 */
+@font-face {
+  font-family: 'Fusion Pixel CJK';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/fusion-pixel-12px-zh_hans.woff2') format('woff2');
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
+  /* 行盒对齐: 像素字自带度量是 1300/-300 (=1.33em), 顶成 Noto Sans CJK 的
+     1160/-320 (=1.48em) 后, 中英混排的行盒高度与改造前一致, 卡片/行高不缩。 */
+  ascent-override: 116%;
+  descent-override: 32%;
+  line-gap-override: 0%;
+}
+
 /* ========== CSS Variables ========== */
 :root {
   /* Dark Mode - 默认 */
@@ -33,6 +55,9 @@
   --scanline-opacity: 0.03;
   /* 机身内阴影 (圆角外不允许有任何绘制, 故不用外阴影, 决策51) */
   --console-shadow: inset 0 2px 14px rgba(0, 0, 0, 0.45), inset 0 -2px 10px rgba(0, 0, 0, 0.35);
+  /* 界面字体栈 (决策76): 中文优先走点阵像素字, 英文/数字沿用原字体。
+     像素字面只声明了 CJK 区段, 所以拉丁字符仍落到后面的系统字体, 宽度不变。 */
+  --font-ui: 'Fusion Pixel CJK', 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
 /* Light Mode - 匹配原型 */
@@ -108,7 +133,7 @@ html {
 
 /* ========== Body & Container ========== */
 body {
-  font-family: 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-ui);
   background: transparent;
   color: var(--text-primary);
   min-height: 100vh;
@@ -308,7 +333,7 @@ body {
 }
 
 .toggle-label {
-  font-family: 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 12px;
   color: var(--text-secondary);
 }
@@ -385,14 +410,14 @@ body {
 }
 
 .cartridge-info-name {
-  font-family: 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 24px;
   color: var(--text-primary);
   letter-spacing: 1px;
 }
 
 .cartridge-info-empty {
-  font-family: 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 14px;
   color: var(--text-muted);
 }
@@ -533,7 +558,7 @@ body {
 }
 
 .cartridge-id {
-  font-family: 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 7px;
   color: #666;
   position: absolute;
@@ -548,8 +573,8 @@ body {
   top: 14px;
   right: 6px;
   z-index: 2;
-  font-family: 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
-  font-size: 8px;
+  font-family: var(--font-ui);
+  font-size: 12px;
   line-height: 1;
   padding: 3px 5px;
   border-radius: 4px;
@@ -642,8 +667,8 @@ body {
 .mirror-notice {
   flex: 1;
   min-width: 0;
-  font-family: 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
-  font-size: 11px;
+  font-family: var(--font-ui);
+  font-size: 12px;
   color: var(--accent-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -695,7 +720,7 @@ svg.slot-btn-icon {
 }
 
 .slot-label {
-  font-family: 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 6px;
   color: var(--text-muted);
   text-align: center;
@@ -739,7 +764,7 @@ svg.slot-btn-icon {
 }
 
 .slot-cartridge-name {
-  font-family: 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 6px;
   color: #fff;
   text-align: center;
@@ -751,8 +776,8 @@ svg.slot-btn-icon {
 }
 
 .slot-empty {
-  font-family: 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', 'Source Han Sans SC', 'Noto Sans CJK SC', sans-serif;
-  font-size: 10px;
+  font-family: var(--font-ui);
+  font-size: 12px;
   color: var(--text-muted);
   text-align: center;
 }
@@ -868,7 +893,7 @@ svg.slot-btn-icon {
 }
 
 .footer-info {
-  font-family: 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 14px;
   color: var(--accent-primary);
   letter-spacing: 2px;
@@ -1160,7 +1185,7 @@ svg.slot-btn-icon {
 
 .handheld-mode .deco-screw::before {
   color: #0a0c0e;
-  font-size: 10px;
+  font-size: 12px;
   text-shadow: 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
@@ -1199,9 +1224,9 @@ svg.slot-btn-icon {
 
 .contact-mode {
   /* 字形: 技术图纸用等宽, 大标题用压缩体 (Windows/Linux 各有可用字体) */
-  --cs-mono: ui-monospace, 'DejaVu Sans Mono', 'Liberation Mono', Consolas, 'Noto Sans SC', monospace;
+  --cs-mono: ui-monospace, 'DejaVu Sans Mono', 'Liberation Mono', Consolas, 'Fusion Pixel CJK', 'Noto Sans SC', monospace;
   --cs-cond: 'Bahnschrift SemiCondensed', 'Roboto Condensed', 'Liberation Sans Narrow',
-    'DejaVu Sans Condensed', 'Noto Sans SC', sans-serif;
+    'DejaVu Sans Condensed', var(--font-ui);
   --cs-ink: #241f19;
   --cs-ink-soft: rgba(58, 44, 28, 0.42);
 
@@ -1426,7 +1451,7 @@ svg.slot-btn-icon {
 
 .contact-mode .cartridge-info-empty {
   font-family: var(--cs-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.18em;
   color: var(--text-muted);
   transform: rotate(-1deg);

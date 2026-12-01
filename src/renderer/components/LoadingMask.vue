@@ -108,7 +108,7 @@ const maskClass = computed(() => ({
   display: flex;
   align-items: center;
   gap: 0.3vw;
-  font-family: 'Press Start 2P', monospace;
+  font-family: 'Press Start 2P', var(--font-ui);
   color: var(--accent-primary, #00ff88);
   text-shadow: 0 0 20px var(--accent-primary, #00ff88);
   user-select: none;

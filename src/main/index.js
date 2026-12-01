@@ -1298,6 +1298,13 @@ const needsConfirm = () => ({
   message: '这是破坏性操作，需要二次确认'
 })
 
+// 断开云端仓库绑定 (保留令牌与本地数据, 只退回"未关联"状态)
+ipcMain.handle('sync:unlink', (event, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  if (p.confirm !== true) return needsConfirm()
+  return runAction(event, () => syncService.unlinkRemote())
+})
+
 // 从云端拉取到本地: fetch + merge (不推送)
 ipcMain.handle('sync:pull', (event) => runAction(event, () => syncService.pull()))
 

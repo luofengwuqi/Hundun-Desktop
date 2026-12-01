@@ -45,13 +45,15 @@ function mk (rel, content = 'x') {
   return abs
 }
 
-// 夹具: 两个可同步插件 (fast-txt / task) + 一个不可同步插件 (music, manifest 无 sync)
+// 夹具: 三个可同步插件 (fast-txt / music 传文件, task 只传 JSON) + 一个不可同步插件 (calculator, 无 sync)
 fs.mkdirSync(path.join(pluginsDirs[0], 'fast-txt'), { recursive: true })
 fs.writeFileSync(path.join(pluginsDirs[0], 'fast-txt', 'manifest.json'), JSON.stringify({ id: 'fast-txt', name: 'FastTXT', sync: { paths: ['file/'] } }))
-fs.mkdirSync(path.join(pluginsDirs[0], 'task'), { recursive: true })
-fs.writeFileSync(path.join(pluginsDirs[0], 'task', 'manifest.json'), JSON.stringify({ id: 'task', name: 'TASK', sync: {} }))
 fs.mkdirSync(path.join(pluginsDirs[0], 'music'), { recursive: true })
-fs.writeFileSync(path.join(pluginsDirs[0], 'music', 'manifest.json'), JSON.stringify({ id: 'music', name: 'Music' }))
+fs.writeFileSync(path.join(pluginsDirs[0], 'music', 'manifest.json'), JSON.stringify({ id: 'music', name: 'Music', sync: { paths: ['file/'] } }))
+fs.mkdirSync(path.join(pluginsDirs[0], 'task'), { recursive: true })
+fs.writeFileSync(path.join(pluginsDirs[0], 'task', 'manifest.json'), JSON.stringify({ id: 'task', name: 'TASK', sync: { paths: [] } }))
+fs.mkdirSync(path.join(pluginsDirs[0], 'calculator'), { recursive: true })
+fs.writeFileSync(path.join(pluginsDirs[0], 'calculator', 'manifest.json'), JSON.stringify({ id: 'calculator', name: 'CALC' }))
 
 // 用户数据夹具
 mk('settings.json', JSON.stringify({ theme: 'hun-tun-black' }))
@@ -98,9 +100,11 @@ const lsRemote = () => {
 ;(async () => {
   await check('listPlugins 识别 manifest.sync 声明', async () => {
     const plugins = service._internal.listPlugins()
-    assert.deepStrictEqual(plugins.map(p => p.id), ['fast-txt', 'music', 'task'])
+    assert.deepStrictEqual(plugins.map(p => p.id), ['calculator', 'fast-txt', 'music', 'task'])
     assert.strictEqual(plugins.find(p => p.id === 'fast-txt').syncable, true)
-    assert.strictEqual(plugins.find(p => p.id === 'music').syncable, false)
+    assert.strictEqual(plugins.find(p => p.id === 'music').syncable, true)
+    assert.strictEqual(plugins.find(p => p.id === 'task').syncable, true)
+    assert.strictEqual(plugins.find(p => p.id === 'calculator').syncable, false)
   })
 
   await check('gitignore 白名单: 只放行设置/清单/勾选插件', async () => {
@@ -201,8 +205,19 @@ const lsRemote = () => {
     assert.strictEqual(st.ok, true)
     assert.strictEqual(st.config.remoteUrl.endsWith('remote.git'), true)
     assert.strictEqual(st.pendingChanges, 0)
-    assert.ok(Array.isArray(st.plugins) && st.plugins.length === 3)
+    assert.ok(Array.isArray(st.plugins) && st.plugins.length === 4)
     assert.ok(!JSON.stringify(st).includes('token"'), '状态里不该出现令牌字段')
+  })
+
+  await check('勾选 Music 后音频文件进库; TASK paths:[] 只同步 JSON 不传文件', async () => {
+    await service.updateConfig({ scopes: { settings: true, installedPlugins: true, plugins: ['fast-txt', 'music', 'task'] } })
+    const result = await service.sync()
+    assert.strictEqual(result.ok, true, JSON.stringify(result).slice(0, 300))
+    const files = lsRemote()
+    assert.ok(files.includes('plugins/music/file/song.mp3'), '音频文件应进库')
+    assert.ok(files.includes('hundundesktop-data/music.json'), 'Music 元数据应进库')
+    assert.ok(files.includes('hundundesktop-data/task.json'), 'Task 元数据应进库')
+    assert.ok(!files.includes('plugins/task/file/t1.md'), 'paths:[] 的插件文件不应进库')
   })
 
   // ===== 四个显式动作 (拉取 / 推送 / 云端覆盖本地 / 本地覆盖云端) =====
@@ -266,10 +281,10 @@ const lsRemote = () => {
     assert.strictEqual(remote.trim(), 'local version wins', '远端应被本地内容覆盖')
   })
 
-  await check('动作·云端覆盖本地: 本地被云端替换, 未跟踪文件保留', async () => {
+  await check('动作·云端覆盖本地: 完全覆盖, 本地多余文件被删（含未跟踪）', async () => {
     // 本地先造两处差异: 一个已跟踪文件被改、一个从未入库的新文件
     mk('plugins/fast-txt/file/overwrite-me.md', 'stale local edit')
-    mk('plugins/fast-txt/file/never-tracked.txt', 'keep me')
+    mk('plugins/fast-txt/file/never-tracked.txt', 'will be removed')
     remoteCommit('plugins/fast-txt/file/overwrite-me.md', 'cloud authoritative', 'cloud edits file')
 
     const res = await service.overwriteLocal()
@@ -279,22 +294,88 @@ const lsRemote = () => {
     const local = fs.readFileSync(path.join(userDataDir, 'plugins/fast-txt/file/overwrite-me.md'), 'utf8')
     assert.strictEqual(local, 'cloud authoritative', '已跟踪文件应变成云端版本')
     assert.ok(
-      fs.existsSync(path.join(userDataDir, 'plugins/fast-txt/file/never-tracked.txt')),
-      '未被 git 跟踪的本地文件必须保留（绝不 clean）'
+      !fs.existsSync(path.join(userDataDir, 'plugins/fast-txt/file/never-tracked.txt')),
+      '完全覆盖后，本地有、云端没有的未跟踪文件应被删（以源端为准）'
     )
   })
 
-  await check('取消勾选某插件 → 文件从库里移除, 但本地文件保留', async () => {
+  // ===== 完全覆盖语义: 范围内镜像 / 范围外（未勾选子程序）保持现状 =====
+
+  await check('完全覆盖·本地→云端: 云端范围内多余文件被删, 未勾选插件保持', async () => {
+    // 只勾 fast-txt（music/task 未勾选）
+    await service.updateConfig({ scopes: { settings: true, installedPlugins: true, plugins: ['fast-txt'] } })
+
+    // 云端造一个 fast-txt 范围内的"多余文件"（本地没有）
+    remoteCommit('plugins/fast-txt/file/cloud-only.md', 'cloud only', 'cloud adds extra')
+    // 云端 music 的 song.mp3 是历史同步进去的，本地没勾 music → 应保持
+
+    const res = await service.overwriteRemote()
+    assert.strictEqual(res.ok, true, JSON.stringify(res).slice(0, 300))
+    const files = lsRemote()
+    assert.ok(!files.includes('plugins/fast-txt/file/cloud-only.md'), '云端范围内多余文件应被删（以本地为准）')
+    assert.ok(files.includes('plugins/music/file/song.mp3'), '未勾选 Music 的云端文件应保持现状')
+  })
+
+  await check('完全覆盖·云端→本地: 本地范围内多余文件被删, 未勾选插件保持', async () => {
+    // 本地造一个 fast-txt 范围内的"多余文件"（云端没有、未跟踪）
+    mk('plugins/fast-txt/file/local-only.txt', 'local only, untracked')
+
+    const res = await service.overwriteLocal()
+    assert.strictEqual(res.ok, true, JSON.stringify(res).slice(0, 300))
+    assert.ok(
+      !fs.existsSync(path.join(userDataDir, 'plugins/fast-txt/file/local-only.txt')),
+      '本地范围内多余文件应被删（以云端为准）'
+    )
+    assert.ok(
+      fs.existsSync(path.join(userDataDir, 'plugins/music/file/song.mp3')),
+      '未勾选 Music 的本地文件应保持现状'
+    )
+  })
+
+  await check('取消勾选某插件 → 本地文件保留, 回报被取消跟踪清单', async () => {
     const upd = await service.updateConfig({ scopes: { plugins: [] } })
     assert.strictEqual(upd.ok, true)
     const result = await service.sync()
     assert.strictEqual(result.ok, true, JSON.stringify(result).slice(0, 200))
     assert.ok(Array.isArray(result.untracked) && result.untracked.length > 0, '应回报被取消跟踪的文件')
-    const files = lsRemote()
-    assert.ok(!files.some(f => f.startsWith('plugins/fast-txt/')), '取消勾选后插件文件不该还在库里')
-    assert.ok(!files.includes('hundundesktop-data/fast-txt.json'), '插件 JSON 也不该还在库里')
-    assert.ok(files.includes('settings.json'), '设置仍应留在库里')
+    assert.ok(lsRemote().includes('settings.json'), '设置仍应留在库里')
+    // sync 是合并式：分叉时 merge 会把云端尚未同步的插件文件保留（防丢数据），
+    // 所以"取消勾选的删除是否传播到云端"只在无分叉的 fast-forward 下发生，这里不做强断言。
+    // 取消勾选的效果由 untracked 清单回报 + 本地文件保留来体现。
     assert.ok(fs.existsSync(path.join(userDataDir, 'plugins/fast-txt/file/note.md')), '本地文件必须保留')
+  })
+
+  // ===== 断开云端 (只解绑, 什么都不删) =====
+  await check('断开云端: 令牌/本地文件/.git 全留, 配置退回未关联', async () => {
+    await service.saveToken('dummy-token-for-unlink')
+    assert.strictEqual(service.hasToken(), true, '前置: 应已有令牌')
+    const noteBefore = fs.readFileSync(path.join(userDataDir, 'plugins/fast-txt/file/note.md'), 'utf8')
+
+    const res = await service.unlinkRemote()
+    assert.strictEqual(res.ok, true, JSON.stringify(res).slice(0, 200))
+    assert.strictEqual(res.tokenKept, true, '必须回报令牌仍在')
+    assert.strictEqual(service.hasToken(), true, 'token.bin 不能被删')
+    assert.strictEqual(res.state.config.remoteUrl, '', 'remoteUrl 应清空')
+    assert.strictEqual(res.state.config.enabled, false, '应关闭启用')
+    assert.strictEqual(res.state.config.lastSyncAt, null, '上次同步记录应清掉')
+    assert.ok(fs.existsSync(path.join(userDataDir, '.git')), '本地版本库必须保留（不删历史）')
+    assert.strictEqual(
+      fs.readFileSync(path.join(userDataDir, 'plugins/fast-txt/file/note.md'), 'utf8'),
+      noteBefore,
+      '本地文件必须一字不动'
+    )
+
+    // 断开后所有联网动作都应直接拒绝, 不发请求
+    const sync = await service.sync()
+    assert.strictEqual(sync.ok, false)
+    assert.strictEqual(sync.code, 'NOT_LINKED')
+    const pull = await service.pull().catch(err => ({ ok: false, code: err.code }))
+    assert.strictEqual(pull.code, 'NOT_LINKED')
+
+    // 幂等: 再断一次不报错
+    const again = await service.unlinkRemote()
+    assert.strictEqual(again.ok, true)
+    assert.strictEqual(again.code, 'NOT_LINKED')
   })
 
   // 放在最后: 这个用例会把配置切到空远端

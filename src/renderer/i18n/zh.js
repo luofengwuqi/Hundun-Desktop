@@ -179,6 +179,12 @@ export default {
     scopePlugins: '子程序数据',
     scopeEmpty: '没有子程序声明可同步（manifest 里加 sync 字段后才会出现在这里）',
     scopeHint: '只有勾选的子程序才会进仓库；未勾选的文件不会上传。单个文件超过 50MB 会自动跳过。',
+    // 断开云端
+    unlink: '断开云端仓库',
+    unlinkHint: '只解除绑定：访问令牌与本地文件都保留，随时可以重新关联。',
+    unlinkConfirm: '再点一次断开',
+    unlinkConfirmHint: '断开后按「创建并关联」或填地址即可重新接上；本地不会删任何东西。',
+    unlinkDone: '已断开云端仓库：令牌和本地文件都还在，可以随时重新关联。',
     syncNow: '立即同步',
     preview: '先看要传什么',
     syncing: '同步中…',
@@ -189,9 +195,9 @@ export default {
     actPushTitle: '从本地推送到云端',
     actPushDesc: '把本地改动推到云端，不拉取',
     actPullOverTitle: '从云端覆盖到本地',
-    actPullOverDesc: '本地全部被云端替换。执行前自动打备份点',
+    actPullOverDesc: '勾选的子程序被云端完全替换（本地多余的也删），未勾选的保持现状',
     actPushOverTitle: '从本地覆盖到云端',
-    actPushOverDesc: '云端历史被本地替换。执行前自动打备份点',
+    actPushOverDesc: '云端被本地完全替换（云端多余的也删），未勾选的保持现状',
     confirmAgain: '再点一次确认',
     confirmHint: '这是破坏性操作：{what}',
     // 右栏
@@ -225,6 +231,7 @@ export default {
     resultNothing: '已是最新，没有需要上传的改动',
     resultSkipped: '{count} 个文件超过 50MB，已跳过（本地文件保留）',
     resultUntracked: '{count} 个文件因取消勾选被移出仓库（本地文件保留）',
+    resultDeleted: '删除了 {count} 个本地多余文件（云端没有）',
     resultPreview: '本次将上传 {count} 个文件',
     resultPreviewEmpty: '没有待上传的改动',
     // 冲突

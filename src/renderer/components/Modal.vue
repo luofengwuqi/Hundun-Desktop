@@ -239,7 +239,7 @@ onUnmounted(() => {
 
 .modal-title {
   /* 弹窗文字统一使用普通字体 (与 body 一致)，不再使用像素字体 */
-  font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-ui);
   font-size: 20px;
   color: var(--accent-primary);
 }
@@ -273,7 +273,7 @@ onUnmounted(() => {
 
 .modal-btn {
   /* 弹窗按钮文字统一使用普通字体 (与 body 一致)，不再使用像素字体 */
-  font-family: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-ui);
   font-size: 18px;
   padding: 10px 18px;
   border: 3px solid transparent;

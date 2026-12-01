@@ -279,6 +279,8 @@ window.electronAPI = {
     preview: () => ipcRenderer.invoke('sync:preview'),
     updateConfig: (patch) => ipcRenderer.invoke('sync:update-config', patch),
     link: (payload) => ipcRenderer.invoke('sync:link', payload),
+    // 断开云端仓库 (保留令牌): 要点两次, 主进程再校验一次 confirm
+    unlink: () => ipcRenderer.invoke('sync:unlink', { confirm: true }),
     createGiteeRepo: (payload) => ipcRenderer.invoke('sync:gitee-create', payload),
     // 四个显式动作
     pull: () => ipcRenderer.invoke('sync:pull'),

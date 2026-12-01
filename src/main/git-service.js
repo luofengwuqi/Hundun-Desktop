@@ -54,7 +54,7 @@ function candidateGitPaths() {
   return list
 }
 
-function execGit(gitPath, cwd, args, { timeout = GIT_TIMEOUT } = {}) {
+function execGit(gitPath, cwd, args, { timeout = GIT_TIMEOUT, env: extraEnv } = {}) {
   return new Promise((resolve) => {
     execFile(
       gitPath,
@@ -67,6 +67,8 @@ function execGit(gitPath, cwd, args, { timeout = GIT_TIMEOUT } = {}) {
         encoding: 'utf8',
         env: {
           ...process.env,
+          ...(extraEnv || {}),
+          // 固定安全配置放最后, 不被调用方覆盖
           GIT_TERMINAL_PROMPT: '0',
           GCM_INTERACTIVE: 'never',
           GIT_ASKPASS: 'echo',

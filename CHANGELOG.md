@@ -1,8 +1,55 @@
 # HundunDesktop - 更新日志
 
-> 最后更新: 2026-11-26
+> 最后更新: 2026-12-01
 
 ---
+
+## 2026-12-01
+
+### feat: 界面中文字体换成中文点阵像素字（决策76）
+
+- [x] **问题**: 界面英文是 Press Start 2P 点阵像素字，中文却走 Noto Sans SC（系统无衬线）——同一行里「拖拽卡带到这里或按 Enter 插入」两种字形风格打架，且中文字形在小字号下与英文点阵颗粒完全不在一个体系里
+- [x] **修法**: 随包内置 **Fusion Pixel Font 12px**（`fusion-pixel-12px-zh_hans.woff2`，694KB，SIL OFL 1.1，许可证见 `assets/fonts/LICENSE-fusion-pixel.txt`），注册成 `@font-face` 里的 `'Fusion Pixel CJK'`，插到 `--font-ui` 首位；渲染层所有硬编码字体栈（`'Noto Sans SC', 'Microsoft YaHei', …` 共 6 个文件 40 余处）统一收敛成 `var(--font-ui)`，原本 `'Press Start 2P', cursive` 的也改成 `'Press Start 2P', var(--font-ui)`，这样中文标题/按钮/菜单/徽章也跟着像素化
+- [x] **只换中文，不动英文**: `@font-face` 用 `unicode-range` 只声明 CJK 区段（U+2E80-2EFF / 3000-303F / 31C0-31EF / 3400-4DBF / 4E00-9FFF / F900-FAFF / FE30-FE4F / FF00-FFEF），拉丁字母与数字照旧落到各元素原有的字体（多数是 Press Start 2P，少数是系统无衬线），宽度不变，混排行不会因为换字体而位移
+- [x] **选 12px 而不是 10px（关键）**: Fusion Pixel 有 8/10/12 三种设计字号。10px 设计在界面主流的 11~12px 字号下会被抗锯齿抹成灰边，小字发虚（用户实测反馈「字小了看不清」）；12px 设计在 12px 字号下正好 **1 个点 = 1 个 CSS 像素**，且汉字点阵从 10×10 提到 12×12，笔画更舒展。故：
+  - 10px / 11px 两类字号共 **39 处** 统一抬到 12px（导航标签、设置项标签、按钮文字、提示语、仓库页标签等）
+  - 中文徽章「官方 / 使用中 / 已声明同步」由 9px、「运行中」由 8px 一并抬到 12px —— 原来这几个小到只剩一坨灰
+- [x] **行盒对齐**: 像素字自带度量 1300/-300（=1.33em），比 Noto Sans CJK 的 1.48em 矮，会让卡片/行高缩 1~3px。`@font-face` 里补 `ascent-override: 116% / descent-override: 32% / line-gap-override: 0%` 顶成 1.48em，中英混排的行盒高度与改造前一致
+- [x] **覆盖率实测**: 扫 `src/renderer` 全部 `.vue/.js/.html` 得到的 797 个 CJK 字符与中文标点，**缺字 0**（全在 zh_hans 子集内）；仍未命中的生僻字/emoji 继续落回系统字体，不会出豆腐
+- [x] **验证**: 用 CDP 驱动真实窗口跑 8 个界面（主界面 / 设置-声音·主题·语言·插件·关于 / 仓库 / 帮助）逐个比对元素包围盒 —— **新增文本溢出 0**；主界面 74 个元素几何位移为 0；四套主题（馄饨黑/馄饨黄/掌机实装/接触印样）截图逐一复核；字形放大 4~6 倍确认 1:1 点阵无灰边
+- [x] **已知的可见变化（均可接受）**: 12px 比原 11px 宽约 9%、比 10px 宽约 20%，几句长文案换行位置变了 —— 空插槽提示「拖拽卡带到这里或按 Enter 插入」变 3 行、仓库左栏「从云端覆盖到本地」的说明变 3 行，都仍在容器内、不溢出；仓库页 URL 行的省略号截断位置提前（该行本来就是 `text-overflow: ellipsis`）
+- [x] **边界**: 只作用于母程序渲染层（`src/renderer`）。子程序（fast-txt / fast-cmd / music / task / calculator）各自带独立 CSS，**不动**；文本编译器里用户输入与编辑的正文因此不受影响；输入框仍是 `font-family: inherit`（继承 `--font-ui`），只是用户自己敲的中文也会是像素字形
+
+## 2026-11-30
+
+### feat: 仓库页新增「断开云端仓库」（决策75）
+
+- [x] **问题（用户反馈）**: 仓库一旦关联上就断不开了 —— `linkRemote` 只把 `enabled` 置 true，界面上没有任何解绑入口，想换仓库只能删 `sync/config.json`
+- [x] **修法**: `sync-service.js` 新增 `unlinkRemote()`，只清「绑定关系」（`remoteUrl / provider / username / createdAt / lastSyncAt / lastResult` + `enabled:false`），**访问令牌与本地数据全部保留**：`token.bin` 与 `tokenStorage` 不动、`userData/.git` 与已入库文件不动（不 reset、不 clean、不 rm），`scopes / branch` 属同步偏好故保留；断开是幂等的，重复调用回 `NOT_LINKED`
+- [x] **入口**: 「只有勾选的子程序才会进仓库」那句下方新增品红危险按钮「断开云端仓库」，首击只上膛（变「再点一次断开」+ 脉冲辉光 + 红色说明），5 秒内再点才执行；断完回到未关联的两种接入界面，结果条提示「令牌和本地文件都还在」
+- [x] **安全**: 新增 `sync:unlink` IPC，与两个「覆盖」动作一样要求 `confirm:true`（preload 固定带 confirm，主进程再校验一次）；右栏键盘序列尾部追加该项，`.kb-selected` 高亮走品红而非主色
+- [x] **测试**: `scripts/test-sync-service.js` 新增用例「断开云端: 令牌/本地文件/.git 全留, 配置退回未关联」（含 `sync()`/`pull()` 断后直接 `NOT_LINKED`、重复断开幂等），**18 项全过**；`npm run build` 通过
+- [x] **CDP 实测**: 隔离 HOME + 无密钥环（明文令牌降级路径）实跑 —— 按钮位于 scopeHint 之下、两击断开后页面回到接入界面、「创建并关联」仍可用（令牌还在）、左侧四个动作变灰禁用
+- [x] **边界**: `.git` 与自动生成的 `.gitignore` 保留（断开不销毁历史），要彻底清掉得手动删 `userData/.git`
+
+### fix: Music 音频文件不进入云端仓库同步（用户反馈）
+
+- [x] **问题**: 用户反馈 Music 里存的音乐文件没同步到云端仓库。根因在 `plugins/music/manifest.json` 的 `sync.paths` 写成了 `[]` —— 按决策67 语义这是「只同步 `hundun.storage` 元数据 JSON、不传文件目录」，而音频文件实际落在 `userData/plugins/music/file/`（`music:importFile` 导入、`getFastTXTBasePath` 落盘），于是音频本体被 `.gitignore` 白名单整体排除，云端只有曲库/分组元数据（`hundundesktop-data/music.json`）
+- [x] **修法**: `music/manifest.json` 的 `sync.paths` 改为 `["file/"]`，与 fast-txt / fast-cmd 一致 —— 音频文件随元数据一起进库。同步服务本身不改逻辑，只改声明；`sync-service.js` 里「如 Music 的音频」旧注释改为「如 TASK 的任务列表」
+- [x] **文档校正**: `README.md`、`docs/PLUGIN_SPEC.md` 把 Music 从「只传 JSON」例子里拿掉、换成 TASK
+- [x] **测试**: `scripts/test-sync-service.js` 夹具改为反映真实 manifest（music `{paths:["file/"]}`、task `{paths:[]}`、新增无 sync 的 calculator），并新增用例「勾选 Music 后音频文件进库；TASK `paths:[]` 只同步 JSON 不传文件」。**19 项全过**
+- [x] **提醒**: 单文件 >50MB 仍会被跳过（`MAX_FILE_BYTES`）；音频以 git blob 形式入库，仓库体积会随音频增长，属预期权衡
+
+### fix: 覆盖动作改为「完全覆盖」（镜像式，范围=勾选子程序）
+
+- [x] **问题（用户反馈）**: 两个「覆盖」力度过轻 —— 从云端覆盖到本地用 `reset --hard` 但**不 clean**（本地多余的未跟踪文件留下来，效果像「追加」）；从本地覆盖到云端用 `push --force` 会把**云端未勾选子程序的文件也删掉**。用户要「完全覆盖」：以源端为准镜像式全量覆盖、删掉目标端多余文件，且**只覆盖本机勾选开启同步的子程序、未勾选的保持现状**，不合并、不弹冲突。
+- [x] **核心实现**（`sync-service.js`）: 新增 `scopeTopPaths()`（勾选范围顶层路径）+ `buildMirrorTree()`（用临时 `GIT_INDEX_FILE` 构造合成 tree：范围内路径取 sourceTree、范围外保持 targetTree）+ `commitTree()`。两个方向对称复用：
+  - `overwriteLocal` = 合成 tree（范围内=云端、范围外=本地 HEAD）→ `reset --hard` 合成 commit → `git clean -fd` 删本地范围内多余（尊重 `.gitignore`，被忽略的 Cache/超大文件/令牌不删）
+  - `overwriteRemote` = 合成 tree（范围内=本地 HEAD、范围外=云端）→ `commit-tree`（parent=云端 HEAD）→ `push --force`
+- [x] **底层扩展**（`git-service.js`）: `execGit` 支持 `opts.env`（临时 index 需要 `GIT_INDEX_FILE`），固定安全配置仍放最后、不可被覆盖
+- [x] **区分两种覆盖**: 「完全覆盖」（overwrite）范围内整树替换、不合并不弹冲突；「冲突覆盖」（`resolveConflicts`）只处理 merge 后仍冲突的文件、按文件二选一
+- [x] **测试**: `test-sync-service.js` 新增「完全覆盖·本地→云端：云端范围内多余文件被删、未勾选插件保持」「完全覆盖·云端→本地：本地范围内多余文件被删、未勾选插件保持」，改写原「未跟踪文件保留」用例为「完全覆盖删多余」。**21 项全过**；`npm run check:main` 通过
+- [x] **已知语义边界**: 覆盖会造合成 commit，本地/云端范围外内容各自保持，故覆盖后两者历史分叉 —— 这是「未勾选保持现状」的必然结果；此后 `sync` 的 merge 会保留云端尚未同步的插件文件（防丢数据），"取消勾选的删除是否传到云端"只在无分叉的 fast-forward 下发生
 
 ## 2026-11-26
 

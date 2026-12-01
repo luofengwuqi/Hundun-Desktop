@@ -233,7 +233,7 @@ function createSyncService (opts = {}) {
           name: manifest.name,
           syncable: !!sync,
           // sync.paths 缺省 = ['file/'] (整个插件数据目录);
-          // 显式给空数组 = 只同步它的 hundun.storage JSON, 不传文件 (如 Music 的音频)
+          // 显式给空数组 = 只同步它的 hundun.storage JSON, 不传文件 (如 TASK 的任务列表)
           syncPaths: sync && Array.isArray(sync.paths) ? sync.paths.map(normalizeSyncPath).filter(Boolean) : ['file/'],
           syncIgnore: sync && Array.isArray(sync.ignore)
             ? sync.ignore.map(item => String(item || '').trim().replace(/\\/g, '/')).filter(item => item && !item.includes('..'))
@@ -533,6 +533,42 @@ function createSyncService (opts = {}) {
     })
   }
 
+  /**
+   * 断开云端仓库绑定 (决策75) —— 把状态退回"还没关联仓库"，但**什么都不删**:
+   *  - 访问令牌保留 (token.bin 与原 tokenStorage 不动)，下次「创建并关联」可直接复用
+   *  - 本地 .git 与已入库文件保留 (不 reset / 不 clean / 不 rm)，重连后历史还在
+   *  - 只抹掉"绑定关系": remoteUrl / provider / username / createdAt / enabled / 上次同步记录
+   *    (branch 与 scopes 属于用户的同步偏好，与绑定无关，保留)
+   */
+  async function unlinkRemote () {
+    return withLock(async () => {
+      const cfg = readConfig()
+      if (!cfg.remoteUrl && !cfg.enabled) {
+        return { ok: true, code: 'NOT_LINKED', already: true, tokenKept: hasToken(), state: await status() }
+      }
+      const previous = gitService.publicRemoteUrl(cfg.remoteUrl)
+      const next = {
+        ...cfg,
+        enabled: false,
+        provider: 'custom',
+        remoteUrl: '',
+        username: '',
+        createdAt: null,
+        lastSyncAt: null,
+        lastResult: null
+      }
+      writeConfig(next)
+      log('[Sync] 已断开云端仓库绑定 (令牌与本地数据均保留)')
+      return {
+        ok: true,
+        code: 'OK',
+        unlinkedRemote: previous,
+        tokenKept: hasToken(),
+        state: await status()
+      }
+    })
+  }
+
   // ---------- 对外: 预览 / 同步 ----------
 
   async function preview () {
@@ -691,6 +727,91 @@ function createSyncService (opts = {}) {
     return { ok: true, hasContent: !!sha }
   }
 
+  // ---------- 镜像覆盖（完全覆盖）通用工具 ----------
+  //
+  // 语义: 覆盖范围 = 本机勾选范围 (scopes: settings / installedPlugins / 勾选插件的 JSON 与数据目录)。
+  //       范围内 → 以源端为准（镜像替换，删掉目标端多余）；范围外（未勾选子程序等）→ 保持目标端现状。
+  // 与「冲突覆盖」的区别: 冲突覆盖 (resolveConflicts) 是 merge 冲突后按文件二选一，只动冲突文件；
+  //       镜像覆盖是"范围内整树替换"，不合并、不弹冲突。
+
+  const revOf = async (treeish, peel) => {
+    const res = await git(['rev-parse', '--verify', '--quiet', `${treeish}${peel}`])
+    return res.ok && res.stdout.trim() ? res.stdout.trim() : null
+  }
+  const treeOf = (treeish) => revOf(treeish, '^{tree}')
+  const commitOf = (treeish) => revOf(treeish, '^{commit}')
+  const headCommit = () => commitOf('HEAD')
+
+  /** 覆盖范围内（勾选范围）的顶层路径 */
+  function scopeTopPaths (scopes) {
+    const tops = []
+    if (scopes.settings) tops.push('settings.json')
+    if (scopes.installedPlugins) tops.push('installed-plugins.json')
+    for (const entry of resolveScopes(scopes)) {
+      tops.push(`hundundesktop-data/${entry.id}.json`)
+      for (const rel of entry.paths) {
+        tops.push(`plugins/${entry.id}/${rel}`)   // rel 以 / 结尾（目录前缀）
+      }
+    }
+    return tops
+  }
+
+  /**
+   * 构造"镜像 tree"：范围内路径取 sourceTree，范围外保持 targetTree。
+   * 用临时 GIT_INDEX_FILE（不碰真实 index / 工作区），返回合成 tree SHA。
+   */
+  async function buildMirrorTree (sourceTree, targetTree, scopes) {
+    const tmpIndex = path.join(syncDir, `.mirror-index-${process.pid}-${Date.now()}`)
+    const env = { GIT_INDEX_FILE: tmpIndex }
+    const run = (args) => git(args, { env })
+    try {
+      // 1. 临时 index = targetTree（目标端现状）
+      const read = await run(['read-tree', targetTree])
+      if (!read.ok) throw new gitService.GitError('READ_TREE_FAILED', '读取目标状态失败', read.stderr)
+
+      // 2. 移除范围内路径（清空 index 里的范围内条目，交给 sourceTree 覆盖）
+      // -f: 临时 index 内容与真实 HEAD / 工作区不一致时，git rm 会拒绝删除「staged 内容不同」的文件，
+      //     这里就是要用 sourceTree 整体替换，必须强制移除。
+      const tops = scopeTopPaths(scopes)
+      if (tops.length) {
+        const rm = await run(['rm', '--cached', '-f', '--ignore-unmatch', '-r', '-q', '--', ...tops])
+        if (!rm.ok) throw new gitService.GitError('RM_CACHED_FAILED', '清理覆盖范围失败', rm.stderr)
+      }
+
+      // 3. 从 sourceTree 把范围内路径写回 index（源端没有该路径 → 保持"已移除"= 目标端删掉）
+      for (const top of tops) {
+        const isDir = top.endsWith('/')
+        const revPath = isDir ? top.replace(/\/$/, '') : top
+        const rp = await run(['rev-parse', '--verify', '--quiet', `${sourceTree}:${revPath}`])
+        if (!rp.ok || !rp.stdout.trim()) continue
+        if (isDir) {
+          const rt = await run(['read-tree', `--prefix=${top}`, rp.stdout.trim()])
+          if (!rt.ok) throw new gitService.GitError('READ_TREE_FAILED', '写入覆盖内容失败', rt.stderr)
+        } else {
+          const ui = await run(['update-index', '--add', '--cacheinfo', `100644,${rp.stdout.trim()},${top}`])
+          if (!ui.ok) throw new gitService.GitError('UPDATE_INDEX_FAILED', '写入覆盖内容失败', ui.stderr)
+        }
+      }
+
+      // 4. write-tree 得到合成 tree
+      const wt = await run(['write-tree'])
+      if (!wt.ok) throw new gitService.GitError('WRITE_TREE_FAILED', '构造覆盖结果失败', wt.stderr)
+      return wt.stdout.trim()
+    } finally {
+      try { fs.unlinkSync(tmpIndex) } catch (_) {}
+    }
+  }
+
+  /** 用给定 tree 造一个提交（parent 可选），返回 commit SHA */
+  async function commitTree (tree, parent, message) {
+    const args = ['commit-tree', tree]
+    if (parent) args.push('-p', parent)
+    args.push('-m', message)
+    const res = await git([...COMMIT_IDENTITY, ...args])
+    if (!res.ok) throw new gitService.GitError('COMMIT_TREE_FAILED', '构造覆盖提交失败', res.stderr)
+    return res.stdout.trim()
+  }
+
   /** 从云端拉取到本地: fetch + merge, 不推。本地未提交的改动会先落成提交, 不会丢。 */
   async function pull () {
     const cfg = readConfig()
@@ -763,9 +884,11 @@ function createSyncService (opts = {}) {
   }
 
   /**
-   * 从云端覆盖到本地 (破坏性): 本地已跟踪文件回退成云端版本。
-   * - 先打本地 tag 备份, 出事 `git reset --hard <backup>` 回来
-   * - 只 `reset --hard`, 不 `clean` —— 未被跟踪的本地文件原样保留
+   * 从云端覆盖到本地（完全覆盖 / 镜像式）：覆盖范围内（勾选子程序 + 设置/清单）替换为云端，
+   * 范围外（未勾选子程序）保持本地现状，不合并、不按冲突取值。
+   * - 先打本地 tag 备份（已跟踪文件可回滚）
+   * - 构造合成 tree：范围内 = 云端，范围外 = 本地 HEAD，reset --hard 到位（历史延续）
+   * - `git clean -fd` 删除本地范围内、云端没有的未跟踪文件；尊重 .gitignore，不碰被忽略的
    */
   async function overwriteLocal () {
     const cfg = readConfig()
@@ -780,8 +903,27 @@ function createSyncService (opts = {}) {
       }
 
       const backup = await makeBackupTag('before-local-overwrite')
-      const reset = await git(['reset', '--hard', 'FETCH_HEAD'])
+
+      const sourceTree = await treeOf('FETCH_HEAD')     // 源 = 云端
+      const targetTree = await treeOf('HEAD')           // 目标 = 本地现状
+      const mirror = targetTree
+        ? await buildMirrorTree(sourceTree, targetTree, cfg.scopes)
+        : sourceTree                                    // 本地还没有提交：范围内直接取云端
+
+      const parent = await headCommit()
+      const commit = await commitTree(mirror, parent, `云端覆盖本地 ${new Date().toISOString()}`)
+      const reset = await git(['reset', '--hard', commit])
       if (!reset.ok) throw new gitService.GitError('RESET_FAILED', '覆盖本地失败', reset.stderr)
+
+      // 删除本地范围内、云端没有的未跟踪文件（完全覆盖：以源端为准删掉多余）
+      const dry = await git(['clean', '-nfd'])
+      const deleted = dry.ok
+        ? dry.stdout.split('\n').map(l => /^Would remove (.+)$/.exec(l.trim())).filter(Boolean).map(m => m[1])
+        : []
+      if (deleted.length) {
+        const clean = await git(['clean', '-fd'])
+        if (!clean.ok) throw new gitService.GitError('CLEAN_FAILED', '清理本地多余文件失败', clean.stderr)
+      }
 
       let changed = 0
       if (backup) {
@@ -790,13 +932,16 @@ function createSyncService (opts = {}) {
       }
 
       writeConfig({ ...cfg, lastSyncAt: Date.now(), lastResult: 'ok' })
-      return { ok: true, code: 'OK', backup, changed, detail: String(reset.stdout || '').trim() }
+      return { ok: true, code: 'OK', backup, changed, deleted, detail: String(reset.stdout || '').trim() }
     })
   }
 
   /**
-   * 从本地覆盖到云端 (破坏性): `push --force`, 云端历史被本地历史替换。
-   * - 先打本地 tag 备份（覆盖前那一刻的本地状态）
+   * 从本地覆盖到云端（完全覆盖 / 镜像式）：覆盖范围内（勾选子程序 + 设置/清单）替换为本地，
+   * 范围外（未勾选子程序）保持云端现状，不拉取、不合并、不按冲突取值。
+   * - 先把本地白名单内容落成提交
+   * - fetch 云端，构造合成 tree：范围内 = 本地 HEAD，范围外 = 云端
+   * - commit-tree 造合成提交（parent = 云端 HEAD，历史延续），push --force
    * - 调用方必须先拿到用户二次确认（IPC 层校验 confirm）
    */
   async function overwriteRemote () {
@@ -809,8 +954,24 @@ function createSyncService (opts = {}) {
       const local = await commitLocal('覆盖云端前快照')
 
       const backup = await makeBackupTag('before-remote-overwrite')
+
+      const sourceTree = await treeOf('HEAD')           // 源 = 本地
+      const fetched = await fetchRemoteBranch(cfg)      // 目标 = 云端（范围外保持）
+
+      let targetCommit = null
+      if (fetched.hasContent) {
+        const targetTree = await treeOf('FETCH_HEAD')
+        const cloudHead = await commitOf('FETCH_HEAD')
+        if (targetTree) {
+          const mirror = await buildMirrorTree(sourceTree, targetTree, cfg.scopes)
+          targetCommit = await commitTree(mirror, cloudHead, `本地覆盖云端 ${new Date().toISOString()}`)
+        }
+      }
+      if (!targetCommit) targetCommit = await headCommit()   // 云端为空 → 直接推本地 HEAD
+      if (!targetCommit) throw new gitService.GitError('NO_HEAD', '本地还没有可覆盖的提交')
+
       const url = authUrlFor(cfg)
-      const push = await git(['push', '--force', url, `HEAD:refs/heads/${cfg.branch}`])
+      const push = await git(['push', '--force', url, `${targetCommit}:refs/heads/${cfg.branch}`])
       if (!push.ok) throw gitService.classifyNetworkError(push, cfg)
 
       writeConfig({ ...cfg, lastSyncAt: Date.now(), lastResult: 'ok' })
@@ -818,7 +979,9 @@ function createSyncService (opts = {}) {
     })
   }
 
-  // ---------- 对外: 冲突解决 (只按文件取值, 不做 reset) ----------
+  // ---------- 对外: 冲突覆盖（只按文件取值, 不做整体 reset） ----------
+  // 与上面两个「完全覆盖」的区别: 完全覆盖是"范围内整树镜像替换"（不合并、不弹冲突），
+  // 冲突覆盖只处理 merge 之后仍冲突的那几个文件，按文件二选一，其余已合并的保持原样。
 
   async function resolveConflicts (strategy) {
     if (!['local', 'cloud'].includes(strategy)) {
@@ -929,6 +1092,7 @@ function createSyncService (opts = {}) {
     preview,
     // 仓库
     linkRemote,
+    unlinkRemote,
     createGiteeRepo,
     sync,
     pull,

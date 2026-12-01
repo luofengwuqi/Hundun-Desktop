@@ -183,7 +183,7 @@ plugins/
 
 | 字段 | 类型 | 必须 | 说明 |
 |------|------|------|------|
-| `paths` | string[] | ✅ | 相对 `<userData>/plugins/<id>/` 的目录/文件白名单。**`[]` 表示"只同步设置 JSON，不传文件"**（如 TASK、Music：数据全在 `hundun.storage`） |
+| `paths` | string[] | ✅ | 相对 `<userData>/plugins/<id>/` 的目录/文件白名单。**`[]` 表示"只同步设置 JSON，不传文件"**（如 TASK：数据全在 `hundun.storage`）；要把文件目录带进库就写 `["file/"]`（如 FastTXT 的文本、Music 的音频） |
 | `ignore` | string[] | ❌ | 在 `paths` 之内仍需排除的相对路径（回收站、排序缓存等本地视图状态） |
 
 规则：

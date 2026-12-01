@@ -112,7 +112,7 @@ onMounted(async () => {
   color: var(--text-primary);
   border-radius: 50px;
   border: 3px solid var(--border-color);
-  font-family: 'Noto Sans SC', system-ui, sans-serif;
+  font-family: var(--font-ui);
   overflow: hidden;
   animation: helpSlideIn 0.3s ease;
 }
@@ -141,7 +141,7 @@ onMounted(async () => {
   background: var(--bg-card);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -208,7 +208,7 @@ onMounted(async () => {
   border-radius: 50%;
   border: 2px solid var(--accent-primary);
   color: var(--accent-primary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   display: flex; align-items: center; justify-content: center;
   margin-top: 2px;
@@ -250,8 +250,8 @@ onMounted(async () => {
   background: var(--bg-card);
   padding: 12px 14px;
 }
-.notes-title { font-size: 11px; font-weight: 700; color: var(--text-secondary); letter-spacing: 0.5px; margin-bottom: 6px; }
-.note-line { margin: 0 0 6px; font-size: 11px; line-height: 1.65; color: var(--text-secondary); }
+.notes-title { font-size: 12px; font-weight: 700; color: var(--text-secondary); letter-spacing: 0.5px; margin-bottom: 6px; }
+.note-line { margin: 0 0 6px; font-size: 12px; line-height: 1.65; color: var(--text-secondary); }
 .note-line::before { content: '· '; color: var(--accent-primary); }
 
 .help-link {
@@ -273,7 +273,7 @@ onMounted(async () => {
 .link-icon :deep(svg) { width: 16px; height: 16px; display: block; }
 .link-label { flex: 0 0 auto; }
 .link-url {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--text-muted);
   overflow: hidden;
@@ -291,7 +291,7 @@ onMounted(async () => {
   padding: 0 20px;
   border-top: 2px solid var(--border-color);
 }
-.footer-hint { font-size: 10px; color: var(--text-muted); }
+.footer-hint { font-size: 12px; color: var(--text-muted); }
 
 /* 与仓库页一致的暗色细滚动条 */
 .help-body::-webkit-scrollbar { width: 8px; }

@@ -141,6 +141,19 @@
             </div>
             <p class="panel-hint">{{ t('repo.scopeHint') }}</p>
 
+            <!-- 断开云端: 保留访问令牌与本地数据, 只把绑定关系退回"未关联" -->
+            <div class="danger-row" :class="{ armed: armed === 'unlink' }">
+              <button
+                class="pt-btn danger"
+                :class="{ 'kb-selected': sel('button:unlink'), armed: armed === 'unlink' }"
+                :disabled="busy"
+                @click="unlinkRemote"
+              >
+                {{ armed === 'unlink' ? t('repo.unlinkConfirm') : t('repo.unlink') }}
+              </button>
+              <span class="danger-hint">{{ armed === 'unlink' ? t('repo.unlinkConfirmHint') : t('repo.unlinkHint') }}</span>
+            </div>
+
             <!-- 冲突 -->
             <div v-if="conflicts.length" class="conflict-box">
               <div class="conflict-title">{{ t('repo.conflictTitle') }}</div>
@@ -449,6 +462,36 @@ const linkExisting = async () => {
   }
 }
 
+// ========== 断开云端 ==========
+// 不做任何删除: 令牌、本地 .git、本地文件都留着, 只是把绑定关系清掉。
+// 但"绑定"是用户可见的状态变化, 所以照样要点两次确认。
+const unlinkRemote = async () => {
+  const bridge = api()
+  if (!bridge || busy.value || !config.remoteUrl) return
+  if (armed.value !== 'unlink') {
+    playSound('error')
+    arm('unlink')
+    return
+  }
+  disarm()
+  playSound('click')
+  setBusy('unlink')
+  conflicts.value = []
+  try {
+    const res = await bridge.unlink()
+    if (res && res.ok) {
+      await loadStatus()
+      showResult([t('repo.unlinkDone')])
+    } else {
+      showResult(errorLines(res), true)
+    }
+  } catch (error) {
+    showResult([`${t('repo.failed')}: ${error.message}`], true)
+  } finally {
+    setBusy('')
+  }
+}
+
 // ========== 范围 ==========
 
 const persistScopes = async (next) => {
@@ -490,6 +533,7 @@ const describeAction = (action, res) => {
   } else if (action.key === 'overwriteLocal') {
     lines.push(t('repo.resultOverwriteLocal'))
     if (res.backup) lines.push(t('repo.resultBackup', { tag: res.backup }))
+    if (res.deleted && res.deleted.length) lines.push(t('repo.resultDeleted', { count: res.deleted.length }))
   } else {
     lines.push(t('repo.resultOverwriteRemote'))
     if (res.backup) lines.push(t('repo.resultBackup', { tag: res.backup }))
@@ -605,6 +649,7 @@ const focusItems = computed(() => {
       items.push({ kind: 'resolve', strategy: 'local' })
       items.push({ kind: 'resolve', strategy: 'cloud' })
     }
+    items.push({ kind: 'button', key: 'unlink' })
   }
   return items
 })
@@ -642,6 +687,7 @@ const activateRight = (item) => {
       if (item.key === 'saveToken') saveToken()
       else if (item.key === 'createOnGitee') createOnGitee()
       else if (item.key === 'linkExisting') linkExisting()
+      else if (item.key === 'unlink') unlinkRemote()
       break
     case 'scope':
       toggleScope(item.key, !config.scopes[item.key])
@@ -725,7 +771,7 @@ const handleKeydown = (e) => {
   color: var(--text-primary);
   border-radius: 50px;
   border: 3px solid var(--border-color);
-  font-family: 'Noto Sans SC', system-ui, sans-serif;
+  font-family: var(--font-ui);
   overflow: hidden;
   animation: repoSlideIn 0.3s ease;
 }
@@ -752,7 +798,7 @@ const handleKeydown = (e) => {
 .repo-logo { display: flex; align-items: center; gap: 8px; }
 .logo-icon { font-size: 20px; }
 .logo-text {
-  font-family: 'Press Start 2P', 'Noto Sans SC', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 14px;
   color: var(--accent-primary);
   letter-spacing: 1px;
@@ -877,7 +923,7 @@ const handleKeydown = (e) => {
   line-height: 1.3;
   letter-spacing: 0.2px;
 }
-.rail-desc { font-size: 10px; color: var(--text-secondary); line-height: 1.4; }
+.rail-desc { font-size: 12px; color: var(--text-secondary); line-height: 1.4; }
 .rail-btn.armed .rail-title { color: var(--accent-secondary); }
 .rail-btn.armed .rail-desc { color: var(--accent-secondary); opacity: 0.85; }
 
@@ -901,7 +947,7 @@ const handleKeydown = (e) => {
   background: var(--bg-secondary);
 }
 .pt-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
   letter-spacing: 0.3px;
@@ -927,7 +973,7 @@ const handleKeydown = (e) => {
 /* 按钮: 掌机感 (2px 边框 + inset 底影) */
 .pt-btn {
   padding: 6px 14px;
-  font-size: 11px;
+  font-size: 12px;
   font-family: inherit;
   font-weight: 600;
   border-radius: 8px;
@@ -949,8 +995,39 @@ const handleKeydown = (e) => {
 .pt-btn.primary:hover:not(:disabled) { background: var(--accent-primary); color: var(--bg-primary); }
 .pt-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
-.pt-hint { font-size: 10px; color: var(--text-muted); white-space: nowrap; }
+.pt-hint { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
 .pt-hint.warn { color: var(--accent-secondary); }
+
+/* ---------- 断开云端 (红色危险按钮) ----------
+   与左栏 danger 动作同一套品红语言: 2px 描边 + 文字品红, hover 才实心 */
+.danger-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pt-btn.danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: var(--accent-secondary);
+  color: var(--accent-secondary);
+}
+.pt-btn.danger:hover:not(:disabled) {
+  background: var(--accent-secondary);
+  border-color: var(--accent-secondary);
+  color: var(--bg-primary);
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.28);
+}
+/* 已上膛: 保持空心, 靠脉冲辉光提示"再点一次" */
+.pt-btn.danger.armed,
+.pt-btn.danger.armed:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent-secondary);
+  animation: armedPulse 1.1s ease-in-out infinite;
+}
+.danger-hint { flex: 1 1 140px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+.danger-row.armed .danger-hint { color: var(--accent-secondary); opacity: 0.9; }
 
 /* 圆形问号 → 帮助页。与 .pt-btn 同一套 2px 边框语言，只做小 */
 .pt-help {
@@ -963,7 +1040,7 @@ const handleKeydown = (e) => {
   background: var(--bg-card);
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
@@ -988,7 +1065,7 @@ const handleKeydown = (e) => {
   min-height: 0;
 }
 
-.panel-hint { margin: 0; font-size: 10px; color: var(--text-secondary); line-height: 1.55; }
+.panel-hint { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.55; }
 
 /* 滚动条: 统一成暗色细条 —— 原生白条带箭头在深色壳里极刺眼 */
 .panel-main::-webkit-scrollbar,
@@ -1025,7 +1102,7 @@ const handleKeydown = (e) => {
   color: var(--accent-primary);
   letter-spacing: 0.3px;
 }
-.setup-hint { margin: 0; font-size: 10px; color: var(--text-secondary); line-height: 1.55; }
+.setup-hint { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.55; }
 .field-row { display: flex; gap: 8px; align-items: center; }
 .field-row .pt-input { flex: 1; }
 
@@ -1038,14 +1115,14 @@ const handleKeydown = (e) => {
   border: 2px solid var(--border-color);
   border-radius: 10px;
   background: var(--bg-card);
-  font-size: 11px;
+  font-size: 12px;
   min-width: 0;
 }
 .linked-url { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent-primary); }
 .linked-meta { color: var(--text-muted); white-space: nowrap; }
 
 .scope-title {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text-secondary);
   letter-spacing: 0.5px;
@@ -1083,9 +1160,9 @@ const handleKeydown = (e) => {
 }
 .scope-item.dim input { cursor: default; }
 .scope-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scope-id { font-size: 10px; color: var(--text-muted); }
+.scope-id { font-size: 12px; color: var(--text-muted); }
 .scope-tag {
-  font-size: 9px;
+  font-size: 12px;
   color: var(--text-muted);
   border: 1px solid var(--border-color);
   border-radius: 3px;
@@ -1107,7 +1184,7 @@ const handleKeydown = (e) => {
 .conflict-list {
   margin: 0;
   padding-left: 16px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
   max-height: 76px;
   overflow-y: auto;
@@ -1122,7 +1199,7 @@ const handleKeydown = (e) => {
   max-height: 64px;
   overflow-y: auto;
 }
-.res-line { font-size: 11px; line-height: 1.55; color: var(--text-primary); }
+.res-line { font-size: 12px; line-height: 1.55; color: var(--text-primary); }
 .res-line:first-child { color: var(--accent-primary); }
 .panel-result.error .res-line { color: var(--accent-secondary); }
 
@@ -1136,7 +1213,7 @@ const handleKeydown = (e) => {
   padding: 0 20px;
   border-top: 2px solid var(--border-color);
   background: var(--bg-primary);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-secondary);
 }
 .footer-status { display: flex; align-items: center; gap: 7px; }
@@ -1150,7 +1227,7 @@ const handleKeydown = (e) => {
 .footer-status.bad { color: var(--accent-secondary); }
 .footer-mini {
   padding: 2px 7px;
-  font-size: 10px;
+  font-size: 12px;
   font-family: inherit;
   border: 1px solid var(--border-color);
   border-radius: 4px;
@@ -1160,7 +1237,7 @@ const handleKeydown = (e) => {
 }
 .footer-hint {
   color: var(--text-muted);
-  font-family: 'Press Start 2P', 'Noto Sans SC', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 8px;
   letter-spacing: 0.5px;
 }
@@ -1184,6 +1261,12 @@ const handleKeydown = (e) => {
   box-shadow: 0 0 0 1px var(--accent-primary), 0 0 12px var(--accent-primary);
 }
 .pt-input.kb-selected { background: var(--bg-card); }
+
+/* 红色按钮的键盘高亮跟着红色走, 不套主色辉光 */
+.pt-btn.danger.kb-selected {
+  border-color: var(--accent-secondary);
+  box-shadow: 0 0 0 1px var(--accent-secondary), 0 0 12px var(--accent-secondary);
+}
 
 /* scope 行没有边框, 用底色 + 内描边示意选中 */
 .scope-item.kb-selected {

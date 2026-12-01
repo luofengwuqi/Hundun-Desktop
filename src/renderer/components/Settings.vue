@@ -1218,7 +1218,7 @@ onUnmounted(() => {
 }
 
 .logo-text {
-  font-family: 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 14px;
   color: var(--accent-primary);
 }
@@ -1283,8 +1283,8 @@ onUnmounted(() => {
 }
 
 .tab-label {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
 }
 
 /* Panel */
@@ -1329,7 +1329,7 @@ onUnmounted(() => {
 }
 
 .setting-label {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 13px;
   color: var(--text-primary);
 }
@@ -1392,8 +1392,8 @@ onUnmounted(() => {
 }
 
 .volume-value {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-secondary);
   min-width: 35px;
   text-align: right;
@@ -1424,8 +1424,8 @@ onUnmounted(() => {
 }
 
 .btn-text {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
 }
 
 /* Theme Options */
@@ -1592,8 +1592,8 @@ onUnmounted(() => {
 
 /* 主题分区标签 (官方样式 / 非官方主题) */
 .theme-section-label {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-muted);
   letter-spacing: 1px;
   margin: 6px 2px 8px;
@@ -1602,8 +1602,8 @@ onUnmounted(() => {
 
 /* 官方徽标 */
 .official-tag {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 9px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   padding: 1px 6px;
   border-radius: 4px;
   color: var(--bg-primary);
@@ -1617,8 +1617,8 @@ onUnmounted(() => {
 }
 
 .theme-name {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-primary);
 }
 
@@ -1659,13 +1659,13 @@ onUnmounted(() => {
 }
 
 .lang-name {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 13px;
   color: var(--text-primary);
 }
 
 .lang-native {
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 14px;
   color: var(--text-secondary);
 }
@@ -1725,20 +1725,20 @@ onUnmounted(() => {
 }
 
 .plugin-name {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 13px;
   color: var(--text-primary);
 }
 
 .plugin-version {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 10px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .plugin-status {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 10px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
 }
 
 .plugin-status.running {
@@ -1793,7 +1793,7 @@ onUnmounted(() => {
   border: 1px solid var(--border-color);
   background: transparent;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1;
   cursor: pointer;
   display: flex;
@@ -1825,8 +1825,8 @@ onUnmounted(() => {
   border: none;
   cursor: pointer;
   color: var(--text-muted);
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   transition: color 0.15s ease;
 }
 
@@ -1835,7 +1835,7 @@ onUnmounted(() => {
 }
 
 .removed-arrow {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .removed-list {
@@ -1872,7 +1872,7 @@ onUnmounted(() => {
 .removed-name {
   flex: 1;
   min-width: 0;
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 12px;
   color: var(--text-secondary);
   overflow: hidden;
@@ -1888,8 +1888,8 @@ onUnmounted(() => {
   background: transparent;
   color: var(--accent-primary);
   cursor: pointer;
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 10px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   transition: all 0.15s ease;
 }
 
@@ -1925,7 +1925,7 @@ onUnmounted(() => {
 }
 
 .about-title {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
+  font-family: 'Press Start 2P', var(--font-ui);
   font-size: 20px;
   color: var(--accent-primary);
   margin-bottom: 6px;
@@ -1933,7 +1933,7 @@ onUnmounted(() => {
 }
 
 .about-desc {
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 14px;
   color: var(--text-secondary);
   line-height: 1.5;
@@ -1966,7 +1966,7 @@ onUnmounted(() => {
   border-radius: 6px;
   background: transparent;
   color: var(--accent-primary);
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -1991,7 +1991,7 @@ onUnmounted(() => {
 }
 
 .about-author-title {
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 13px;
   color: var(--text-secondary);
   letter-spacing: 2px;
@@ -2019,7 +2019,7 @@ onUnmounted(() => {
 }
 
 .author-name {
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 18px;
   font-weight: 700;
   color: var(--accent-primary);
@@ -2028,7 +2028,7 @@ onUnmounted(() => {
 }
 
 .author-sign {
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 13px;
   color: var(--text-secondary);
   margin-bottom: 10px;
@@ -2046,7 +2046,7 @@ onUnmounted(() => {
   border-radius: 6px;
   background: transparent;
   color: var(--accent-tertiary, #00d4ff);
-  font-family: 'Noto Sans SC', sans-serif;
+  font-family: var(--font-ui);
   font-size: 12px;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -2059,14 +2059,14 @@ onUnmounted(() => {
 }
 
 .link-label {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-muted);
 }
 
 .link-value {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-primary);
 }
 
@@ -2093,8 +2093,8 @@ onUnmounted(() => {
 }
 
 .footer-hint {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 11px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--text-muted);
 }
 
@@ -2152,8 +2152,8 @@ onUnmounted(() => {
 
 /* In Use Tag */
 .in-use-tag {
-  font-family: 'Noto Sans SC', 'Press Start 2P', cursive;
-  font-size: 9px;
+  font-family: 'Press Start 2P', var(--font-ui);
+  font-size: 12px;
   color: var(--accent-primary);
   background: var(--bg-slot);
   padding: 3px 8px;
