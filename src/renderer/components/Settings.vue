@@ -23,7 +23,7 @@
     <!-- Content -->
     <main class="settings-content">
       <!-- Navigation Tabs -->
-      <div class="settings-nav">
+      <div class="settings-nav" :class="`lang-${currentLocale}`">
         <button 
           v-for="(tab, idx) in tabs" 
           :key="tab.id"
@@ -148,7 +148,7 @@
                 v-for="(option, index) in languageOptions"
                 :key="option.id"
                 class="language-option detail-item"
-                :class="{ active: currentLocale === option.id, selected: currentSide === 'right' && detailIndex === index }"
+                :class="{ selected: currentSide === 'right' && detailIndex === index }"
                 @click="selectDetail(index); setLanguage(option.id)"
               >
                 <span class="lang-flag">{{ option.flag }}</span>
@@ -1250,7 +1250,7 @@ onUnmounted(() => {
 
 /* Navigation */
 .settings-nav {
-  width: 120px;
+  width: 148px;
   background: var(--bg-primary);
   border-right: 2px solid var(--border-color);
   padding: 16px 0;
@@ -1263,7 +1263,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 16px;
+  padding: 12px 12px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -1284,7 +1284,13 @@ onUnmounted(() => {
 
 .tab-label {
   font-family: 'Press Start 2P', var(--font-ui);
-  font-size: 12px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* 中文标签字更窄, 恢复大字号更清晰; 英文像素字体偏宽, 保持 10px 才装得下 */
+.settings-nav.lang-zh .tab-label {
+  font-size: 13px;
 }
 
 /* Panel */
@@ -1642,10 +1648,8 @@ onUnmounted(() => {
   text-align: left;
 }
 
-.language-option.active {
-  border-color: var(--accent-primary);
-  box-shadow: 0 0 15px var(--shadow-color);
-}
+/* 当前语言不再单独描边/发光: 高亮只属于键盘光标选中的那一项 (selected),
+   「使用中」仅由右侧 in-use 标签表达, 否则两套高亮会同时出现 (2026-12-02) */
 
 .lang-flag {
   font-size: 24px;
