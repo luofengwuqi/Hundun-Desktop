@@ -18,3 +18,43 @@
     ${EndIf}
   ${EndIf}
 !macroend
+
+; ========== 系统「打开方式」候选 (决策77) ==========
+; 目标: 在资源管理器的「打开方式」和「选择其他应用」里出现 HundunDesktop,
+;       但**不抢默认关联** —— 抢 .txt 默认程序属于流氓行为, 默认给谁由用户自己选。
+; 因此不用 electron-builder 的 fileAssociations (它的 APP_ASSOCIATE 宏会直接
+; 改写 Software\Classes\.<ext> 的默认值), 改成只写 OpenWithProgids:
+;   1) Software\Classes\.<ext>\OpenWithProgids\<ProgID>       → 「打开方式」列表
+;   2) Software\Classes\<ProgID>\shell\open\command           → 选中后的命令行
+;   3) Software\Classes\Applications\<exe>\SupportedTypes     → 「选择其他应用」列表
+!macro customInstall
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}" "FriendlyAppName" "HundunDesktop"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+
+  ; 纯文本
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.txt\OpenWithProgids" "HundunDesktop.txt" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\HundunDesktop.txt" "" "Text Document"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\HundunDesktop.txt\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\HundunDesktop.txt\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".txt" ""
+
+  ; Markdown
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.md\OpenWithProgids" "HundunDesktop.md" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\HundunDesktop.md" "" "Markdown Document"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\HundunDesktop.md\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\HundunDesktop.md\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".md" ""
+
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+!macroend
+
+!macro customUnInstall
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.txt\OpenWithProgids" "HundunDesktop.txt"
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.md\OpenWithProgids" "HundunDesktop.md"
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".txt"
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\SupportedTypes" ".md"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\HundunDesktop.txt"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\HundunDesktop.md"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
+!macroend

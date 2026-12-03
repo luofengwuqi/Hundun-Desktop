@@ -97,7 +97,22 @@
 
       // Editor mode - only handle global shortcuts (Ctrl+S, Ctrl+F, etc.)
       if (currentView === 'editor') {
-        // Ctrl/Cmd+Tab: Markdown 浏览 ⇄ 编辑 一键切换 (非 .md 文件不响应)
+        // Ctrl+= / Ctrl+- 缩放字号 (只作用于文本框 / md 实时渲染区, 不缩放整个窗口)。
+        // 必须在 native 菜单 accelerator (Electron 默认 Zoom In/Out) 之前 preventDefault +
+        // stopImmediatePropagation 吞掉, 否则整个 webContents 被放大, 程序比例会崩。
+        // Ctrl 与 Cmd 都拦 (Electron 默认 Zoom In/Out 是 CommandOrControl+Plus/Minus);
+        // 排除 Alt 以免影响 Alt+= 之类的系统组合。
+        if ((e.ctrlKey || e.metaKey) && !e.altKey &&
+            (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '_')) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          // e.key='+'/'_' 是 Shift+= / Shift+-, 仍是放大/缩小
+          const zoomIn = (e.key === '=' || e.key === '+');
+          adjustEditorFontSize(zoomIn ? 1 : -1);
+          playSound('click');
+          return;
+        }
+        // Ctrl+Tab: Markdown 浏览 ⇄ 编辑 一键切换 (非 .md 文件不响应)
         if (e.key === 'Tab' && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           e.stopImmediatePropagation();

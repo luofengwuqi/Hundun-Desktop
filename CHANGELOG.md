@@ -1,6 +1,28 @@
 # HundunDesktop - 更新日志
 
-> 最后更新: 2026-12-01
+> 最后更新: 2026-12-03
+
+---
+
+## 2026-12-03
+
+### feat: FastTXT 编辑器字号快捷键（决策78）
+
+- [x] **问题**: 编辑器只支持 Ctrl+滚轮缩放字号，键盘用户没有对应快捷键；直接绑 Electron 默认的 Zoom In/Out 会把整个 webContents 放大（窗口比例失衡）
+- [x] **做法**: 抽出唯一入口 `adjustEditorFontSize(delta)`（字号 8~32px、行号行高同步、md 浏览模式同步活动块字号与字符宽度缓存）；`Ctrl/Cmd+=` / `Ctrl/Cmd+-`（含 Shift 变体 `+` / `_`）在 `keyboard.js` 里 `preventDefault + stopImmediatePropagation` 后走同一入口；Ctrl+滚轮、md 浏览区滚轮也收敛到它
+- [x] **验证**: `scripts/test-zoom-shortcut.js`（真实 main.html + 真实脚本派发按键，6 组断言：放大/缩小/Shift 变体/8~32 clamp/主列表不拦截/整窗 zoomLevel 不变）
+- [x] **文档**: 快捷键指南 zh/en 同步补 `Ctrl + = / Ctrl + -` 与 `Ctrl + 滚轮` 两行
+
+### feat: 系统「打开方式」集成（决策77）
+
+- [x] **目标**: 在文件管理器里右键「打开方式 / Open with」选中 HundunDesktop 后，程序自己判断用哪个子程序打开、并把文件放到子程序真正能读到的地方；不支持的类型与用户取消都要有正常反馈
+- [x] **入口**: 冷启动 `process.argv`（兼容 Linux `.desktop` 的 `%U` → `file://` URI）、已在运行走 `second-instance` 的 argv、macOS 走 `open-file`；三条入口汇入 `src/main/open-with.js`，串行处理，不阻塞正常启动
+- [x] **选子程序**: manifest 新增 `fileTypes`（FastTXT 声明 `.txt` / `.md`，安装侧加校验）；按扩展名 + `platforms` 筛候选，0 个提示「目前没有子程序能打开」并列出支持类型，1 个直接用（md 场景跳过选择），多个弹窗让用户按名字选
+- [x] **搬文件**: 子程序只能读写自己的 `<userData>/plugins/<id>/file`，所以文件不在库里时问「移动并打开 / 仅复制并打开 / 取消」；已在库内完全不问。同名不同内容自动加 ` (2)`，同名同内容直接复用；移动时复制成功但删源失败不算失败，文件不会丢
+- [x] **送到插件**: 新窗口用 `additionalArguments` 注入相对路径，`plugin-preload` 暴露 `hundun.openFile`；FastTXT 启动后自动打开该文件（先落盘未保存内容再切换）。窗口已经开着时改走 `plugin:open-file` IPC，实测第二次「打开方式」会把当前窗口切到新文件
+- [x] **系统注册**: Linux `.desktop` 写入 `MimeType=text/plain;text/markdown;` 且 `Exec` 带 `%U`，`gio mime` 验证两个类型都能看到 HundunDesktop 候选；Windows 只写 `OpenWithProgids` / `SupportedTypes`，**不改默认关联**（不用 electron-builder 的 `fileAssociations`，它会抢走 `.txt` 默认程序）
+- [x] **顺带修**: 单实例锁失败的第二个进程此前仍会建窗口、共用 userData；已在 `whenReady` 开头拦截，"打开方式"的第二次启动现在只把参数交给第一个进程
+- [x] **验证**: `node scripts/test-open-with.js` 34/34；打包态 CDP 实测冷启动与二次启动两条链路，编辑器标题/内容/视图均正确并截图； deb 解包后 `gio mime` 核对注册候选
 
 ---
 

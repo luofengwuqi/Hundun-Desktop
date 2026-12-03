@@ -19,6 +19,13 @@
         files = [];
       }
 
+      // 系统「打开方式」(决策77): 列表就绪后再打开宿主送来的文件,
+      // 并订阅后续的打开请求 (窗口一直开着、用户又开了另一个文件)
+      setupHostOpenFile();
+      if (initialHostFile) {
+        await openFromHost(initialHostFile);
+      }
+
       // 加载本地主题设置
       loadTheme();
 

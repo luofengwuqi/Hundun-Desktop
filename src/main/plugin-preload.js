@@ -9,6 +9,24 @@
 
 const { ipcRenderer } = require('electron')
 
+// ========== 系统「打开方式」(决策77) ==========
+// 宿主在创建插件窗口时用 additionalArguments 传入待打开文件 (相对插件数据目录),
+// 插件在自己的 init 里用 hundun.openFile.getInitialPath() 同步取到;
+// 若窗口已在运行, 宿主改发 'plugin:open-file' 事件 (见 hundun.openFile.onOpen)。
+// 两个入口都不需要插件知道自己是怎么被唤起的, 照常处理"打开某个文件"即可。
+const OPEN_FILE_ARG_PREFIX = '--hundun-open-file='
+const initialOpenPath = (() => {
+  const arg = (process.argv || []).find(
+    (item) => typeof item === 'string' && item.startsWith(OPEN_FILE_ARG_PREFIX)
+  )
+  if (!arg) return null
+  try {
+    return decodeURIComponent(arg.slice(OPEN_FILE_ARG_PREFIX.length)) || null
+  } catch (_) {
+    return null
+  }
+})()
+
 // 暴露插件 API 给插件窗口
 window.hundun = {
   // ========== 插件信息 ==========
@@ -314,6 +332,30 @@ window.hundun = {
      */
     importFile: async (srcPath, targetDir = '') => {
       return await ipcRenderer.invoke('files:importFile', srcPath, targetDir)
+    }
+  },
+
+  // ========== 系统「打开方式」(决策77) ==========
+  // 用户在操作系统里选择「用 HundunDesktop 打开 <文件>」时, 宿主会把文件搬进本插件的
+  // 数据目录, 再把相对路径交过来。插件不必关心原始路径 (它可能已经被移走/删掉了)。
+  openFile: {
+    /**
+     * 启动时带过来的待打开文件 (相对插件数据目录, '/' 分隔)
+     * @returns {string|null} 没有则 null
+     */
+    getInitialPath: () => initialOpenPath,
+
+    /**
+     * 订阅「再打开一个文件」事件 —— 窗口已经开着、用户又从系统里打开另一个文件时触发。
+     * @param {(payload: {relPath: string}) => void} callback
+     * @returns {() => void} 取消订阅
+     */
+    onOpen: (callback) => {
+      const handler = (event, payload) => {
+        if (callback) callback(payload && typeof payload === 'object' ? payload : {})
+      }
+      ipcRenderer.on('plugin:open-file', handler)
+      return () => ipcRenderer.removeListener('plugin:open-file', handler)
     }
   },
 

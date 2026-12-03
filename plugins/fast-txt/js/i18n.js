@@ -96,6 +96,7 @@ const FastTXTI18n = (() => {
       none: '没有可导入的 .txt / .md 文件',
       skipped: '已跳过 {count} 个不支持的文件',
       dropHint: '松开以导入 (源文件会被移入)',
+      openMissing: '打不开宿主送来的文件 (可能已被移动或删除)',
     },
     modal: {
       ok: '确定',
@@ -238,6 +239,7 @@ const FastTXTI18n = (() => {
       none: 'No .txt / .md files to import',
       skipped: 'Skipped {count} unsupported files',
       dropHint: 'Drop to import (source files will be moved in)',
+      openMissing: 'Cannot open the file handed over by the host (moved or deleted?)',
     },
     modal: {
       ok: 'OK',

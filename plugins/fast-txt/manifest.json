@@ -4,7 +4,7 @@
   "description": "Text file manager & editor",
   "icon": "📄",
   "color": "#00d4ff",
-  "version": "2026.4.4",
+  "version": "2026.4.5",
   "author": "HundunDesktop",
   "entry": "main.html",
   "windowSize": {
@@ -12,6 +12,10 @@
     "height": 540
   },
   "permissions": [],
+  "fileTypes": [
+    ".txt",
+    ".md"
+  ],
   "sync": {
     "paths": [
       "file/"

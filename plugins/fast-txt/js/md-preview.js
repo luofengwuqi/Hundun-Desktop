@@ -414,20 +414,18 @@
         activateMdBlock(start, end, localLine, col);
       });
 
-      // 浏览模式下 Ctrl+滚轮缩放字号 (与主 textarea 逻辑一致)
+      // 字号缩放后同步 md 浏览区: 活动块 textarea 字号 + 字符宽度缓存失效。
+      // 注册给 events.js 的 adjustEditorFontSize, 让 Ctrl+= / Ctrl+- / Ctrl+滚轮共用一条路径。
+      mdFontZoomHook = () => {
+        if (mdActive) fitMdTa();
+        _mdCharW = null; // 失效字符宽度缓存
+      };
+
+      // 浏览模式下 Ctrl+滚轮缩放字号 (与主 textarea / 键盘走同一入口)
       mdPreviewEl.addEventListener('wheel', (e) => {
         if (!e.ctrlKey) return;
         e.preventDefault();
-        const MIN = 8, MAX = 32;
-        const delta = e.deltaY > 0 ? -1 : 1;
-        const newSize = Math.min(MAX, Math.max(MIN, editorFontSize + delta));
-        if (newSize === editorFontSize) return;
-        editorFontSize = newSize;
-        editorTextarea.style.fontSize = editorFontSize + 'px';
-        editorTextarea.style.lineHeight = mdLineHeight() + 'px';
-        if (mdActive) fitMdTa();
-        _mdCharW = null; // 失效字符宽度缓存
-        renderLineNumbers(); // 行高同步 (切到编辑模式时一致)
+        adjustEditorFontSize(e.deltaY > 0 ? -1 : 1);
       }, { passive: false });
     }
 

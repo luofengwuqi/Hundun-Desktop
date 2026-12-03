@@ -105,7 +105,9 @@
     });
     editorTextarea.addEventListener('keydown', handleEditorKeydown);
 
-    // ========== Ctrl+Scroll Font Zoom ==========
+    // ========== Editor Font Zoom (Ctrl+滚轮 / Ctrl+= / Ctrl+-) ==========
+    // 只放大文本框与 md 实时渲染区, 不碰整个窗口 (避免程序比例失衡)。
+    // delta: +1 放大 / -1 缩小; 全局函数供 keyboard.js 的 Ctrl+= / Ctrl+- 复用。
     let editorFontSize = 18; // 当前编辑器字号
     const EDITOR_FONT_SIZE_MIN = 8;
     const EDITOR_FONT_SIZE_MAX = 32;
@@ -119,21 +121,30 @@
       });
     };
 
-    editorTextarea.addEventListener('wheel', (e) => {
-      if (!e.ctrlKey) return;
-      e.preventDefault();
+    // md 预览区在字号缩放后的同步钩子, 由 md-preview.js 注册 (见文件内 mdFontZoomHook 赋值)。
+    // 用「先声明后赋值」而非 typeof 检查, 避免跨 script 的暂时性死区。
+    let mdFontZoomHook = null;
 
-      const delta = e.deltaY > 0 ? -1 : 1;
+    // 字号缩放唯一入口: 键盘 Ctrl+= / Ctrl+- 与 Ctrl+滚轮都走这里。
+    // md 浏览模式下额外同步活动块 textarea 与字符宽度缓存。
+    const adjustEditorFontSize = (delta) => {
       const newSize = Math.min(EDITOR_FONT_SIZE_MAX, Math.max(EDITOR_FONT_SIZE_MIN, editorFontSize + delta));
-      if (newSize === editorFontSize) return;
-
+      if (newSize === editorFontSize) return false;
       editorFontSize = newSize;
       const lineHeight = editorFontSize * 1.8;
       editorTextarea.style.fontSize = editorFontSize + 'px';
       editorTextarea.style.lineHeight = lineHeight + 'px';
-
       // 重新渲染行号以匹配新行高
       renderLineNumbers();
+      // md 浏览模式: 同步活动块字号 + 失效字符宽度缓存
+      if (mdFontZoomHook) mdFontZoomHook();
+      return true;
+    };
+
+    editorTextarea.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      adjustEditorFontSize(e.deltaY > 0 ? -1 : 1);
     }, { passive: false });
 
     // 行号跟随textarea滚动同步

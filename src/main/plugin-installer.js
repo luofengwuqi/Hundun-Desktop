@@ -340,6 +340,15 @@ function validateManifest (manifest, pluginRoot) {
       return 'manifest.json 字段 permissions 必须是字符串数组'
     }
   }
+  // 决策77: 能被系统「打开方式」调起的扩展名 (如 [".txt", ".md"])
+  if (manifest.fileTypes !== undefined) {
+    if (!Array.isArray(manifest.fileTypes) || manifest.fileTypes.some(t => typeof t !== 'string')) {
+      return 'manifest.json 字段 fileTypes 必须是字符串数组 (如 [".txt", ".md"])'
+    }
+    if (manifest.fileTypes.some(t => !/^\.?[A-Za-z0-9_-]+$/.test(String(t).trim()))) {
+      return 'manifest.json 字段 fileTypes 里有非法扩展名 (只能含字母/数字/下划线/连字符)'
+    }
+  }
   if (manifest.windowSize !== undefined) {
     const ws = manifest.windowSize
     const ok = ws && typeof ws === 'object' &&

@@ -16,6 +16,8 @@ const fs = require('fs')
 const { getDatabase } = require('./database')
 const { resolvePluginsDirs } = require('./paths')
 const { checkPlatformSupport } = require('./platform-support')
+// 决策77: 系统「打开方式」要求的待打开文件, 以启动参数形式交给 plugin-preload
+const { OPEN_FILE_ARG_PREFIX } = require('./open-with')
 const PluginLoader = require(fs.existsSync(path.join(__dirname, 'plugin-loader.js'))
   ? './plugin-loader'
   : '../shared/plugin-loader')
@@ -377,6 +379,32 @@ class PluginManager {
   }
 
   /**
+   * 把「要打开的文件」推给已经在运行的插件窗口 (决策77)
+   *
+   * 新建窗口走启动参数, 复用窗口只能走事件 —— 两条路都指向
+   * plugin-preload 的 window.hundun.openFile, 插件侧只需处理一次。
+   * @param {BrowserWindow} win
+   * @param {string} relPath 相对插件数据目录的路径 ('/' 分隔)
+   */
+  _sendOpenFile(win, relPath) {
+    if (!win || win.isDestroyed() || !relPath) return
+    const send = () => {
+      if (win.isDestroyed()) return
+      try {
+        win.webContents.send('plugin:open-file', { relPath })
+      } catch (error) {
+        console.warn('[PluginManager] send plugin:open-file failed:', error.message)
+      }
+    }
+    // 页面还没加载完 (刚创建/刚 reload) 时直接 send 会被丢掉 → 等 did-finish-load
+    if (win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', send)
+    } else {
+      send()
+    }
+  }
+
+  /**
    * 扫描所有可用插件
    * @returns {Array} 插件列表
    */
@@ -490,6 +518,10 @@ class PluginManager {
    */
   async startPlugin(pluginId, options = {}, session = null) {
     const targetSession = session || this.primarySession
+    // 决策77: 系统「打开方式」带来的文件 (相对插件数据目录)。
+    // 新建窗口 → 走 additionalArguments (插件在自己的 init 里同步读到, 不存在事件时序竞争);
+    // 复用已在运行的窗口 → 走 'plugin:open-file' 事件 (它早就过了启动期)。
+    const openRelPath = options && typeof options.openRelPath === 'string' ? options.openRelPath : ''
 
     // ========== 镜像互斥归属校验 (决策45 / 65) ==========
     // 该插件已被其他会话「真正占用」(可见或最小化) → 拒绝启动, 错误回到渲染进程弹提示
@@ -542,13 +574,21 @@ class PluginManager {
       existingWindow.focus()
       // 从隐藏/最小化恢复 → 重新算作占用, 同步给其他母窗口 (决策65)
       this._broadcastPluginState()
+      // 决策77: 复用已有窗口时, 只能靠事件把要打开的文件送进去
+      if (openRelPath) {
+        this._sendOpenFile(existingWindow, openRelPath)
+      }
       return existingWindow
     }
 
     // 如果已暂停，恢复
     if (plugin.state === PluginState.SUSPENDED && this.windows.has(pluginId)) {
       this.resumePlugin(pluginId)
-      return this.windows.get(pluginId)
+      const suspendedWindow = this.windows.get(pluginId)
+      if (openRelPath && suspendedWindow) {
+        this._sendOpenFile(suspendedWindow, openRelPath)
+      }
+      return suspendedWindow
     }
 
     try {
@@ -557,6 +597,14 @@ class PluginManager {
         ...this.defaultWindowConfig,
         width: plugin.manifest.windowSize?.width || this.defaultWindowConfig.width,
         height: plugin.manifest.windowSize?.height || this.defaultWindowConfig.height
+      }
+
+      // 决策77: 待打开文件以启动参数注入 (plugin-preload 解析成 window.hundun.openFile)
+      if (openRelPath) {
+        windowConfig.webPreferences = {
+          ...windowConfig.webPreferences,
+          additionalArguments: [OPEN_FILE_ARG_PREFIX + encodeURIComponent(openRelPath)]
+        }
       }
 
       console.log(`[PluginManager] Creating window for ${pluginId}:`, {

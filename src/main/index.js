@@ -8,6 +8,7 @@ const { registerSoundSettingsIPC } = require('./sound-settings')
 const gitService = require('./git-service')
 const updateService = require('./update-service')
 const updateInstaller = require('./update-installer')
+const { pickFileFromArgv, createDialogAdapter, createOpenWithService } = require('./open-with')
 
 // ========== 应用数据目录 (决策47: 安装位置自适应 / 决策63: Windows 固定落 %APPDATA%) ==========
 // 开发态/显式便携 (--portable): exe (或项目根) 旁 user-data;
@@ -71,7 +72,15 @@ const gotTheLock = app.requestSingleInstanceLock()
 if (!gotTheLock) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (event, argv, workingDirectory) => {
+    // 决策77: 这次启动带着文件 (文件管理器里「用 HundunDesktop 打开」) → 先走打开方式,
+    // 不再只是聚焦已有窗口, 否则用户点了两次会看不到任何反馈
+    const secondFile = pickFileFromArgv(argv, { isPackaged: app.isPackaged, cwd: workingDirectory })
+    if (secondFile) {
+      console.log(`[Main] second-instance with file: ${secondFile}`)
+      openFileFromSystem(secondFile)
+      return
+    }
     // 再次启动应用时的聚焦策略 (会话内互斥, 决策45):
     //   优先主会话: 有可见子程序窗口 → 聚焦子程序 (绝不能把隐藏的母程序带出来)
     //   否则 → 恢复并聚焦主会话母窗口 (兼作"子程序已关闭但母程序仍隐藏"的兜底恢复)
@@ -100,6 +109,56 @@ if (!gotTheLock) {
     }
   })
 }
+
+// ========== 系统「打开方式」(决策77) ==========
+// 用户双击 / 右键「用 HundunDesktop 打开」某个文件时, 文件路径出现在启动参数里。
+// 三个入口:
+//   ① 冷启动 → process.argv (下面先抓一次, 等 whenReady 后处理)
+//   ② 已在运行再开一次 → second-instance 的 argv
+//   ③ macOS Finder → open-file 事件 (必须在 ready 之前注册)
+// 真正的决策 (用哪个子程序 / 要不要搬进数据目录) 在 open-with.js 里, 这里只负责
+// "拿到路径 → 排好队 → 交给服务", 失败一律静默退出, 不影响窗口正常启动。
+let openWithService = null
+let openWithReady = false
+let pendingOpenFiles = []
+let openWithChain = Promise.resolve()
+
+/** 冷启动参数里的文件 (开发态 argv[1] 是应用路径, 由 pickFileFromArgv 跳过) */
+const startupOpenFile = pickFileFromArgv(process.argv, { isPackaged: app.isPackaged })
+
+if (startupOpenFile) {
+  console.log(`[Main] launched with file: ${startupOpenFile}`)
+}
+
+/**
+ * 处理一个「用本程序打开」的文件。
+ * 串行执行: 连续两次「打开方式」不会弹出两个互相抢焦点的对话框。
+ * @returns {Promise<Object>} open-with 的结论文档 (失败也不 reject)
+ */
+function openFileFromSystem (filePath) {
+  if (!filePath) return Promise.resolve({ ok: false, reason: 'bad-path' })
+  if (!openWithReady || !openWithService) {
+    // 还没 ready (macOS 上 open-file 可能早于 whenReady) → 先排队
+    if (pendingOpenFiles.length < 8 && !pendingOpenFiles.includes(filePath)) {
+      pendingOpenFiles.push(filePath)
+    }
+    return Promise.resolve({ ok: false, reason: 'not-ready' })
+  }
+  openWithChain = openWithChain
+    .catch(() => {})
+    .then(() => openWithService.open(filePath))
+    .then((result) => {
+      console.log(`[Main] open-with done: ${JSON.stringify(result)}`)
+      return result
+    })
+  return openWithChain
+}
+
+app.on('open-file', (event, filePath) => {
+  event.preventDefault()
+  console.log(`[Main] open-file event: ${filePath}`)
+  openFileFromSystem(filePath)
+})
 
 let mainWindow      // 主窗口 (原进程 A; A 关闭后镜像 B 升格接管)
 let mirrorManager = null // 镜像窗口管理器 (whenReady 中创建)
@@ -223,6 +282,11 @@ function broadcastToSessionMains (channel, payload) {
 
 // 应用准备就绪
 app.whenReady().then(() => {
+  // 单实例锁失败的那一个进程只负责把参数交给第一个进程 (触发 second-instance),
+  // 自己不能继续建窗口 —— 否则两个进程共用同一份 userData, 会出现双窗口/插件占用冲突。
+  // 决策77 起「打开方式」经常以第二次启动的形态到来, 这条防线必须有。
+  if (!gotTheLock) return
+
   mainWindow = createWindow('main')
   
   // 初始化插件管理器（使用主窗口引用；构造时注册主会话）
@@ -264,7 +328,34 @@ app.whenReady().then(() => {
 
   // 注册音效设置 IPC (主进程镜像 + 跨窗口广播, 供插件直放音效读取)
   registerSoundSettingsIPC()
-  
+
+  // 系统「打开方式」服务 (决策77): 清单来自实时扫描, 数据目录与子程序 fs API 同一个根
+  openWithService = createOpenWithService({
+    getManifests: () => (pluginManager ? pluginManager.scanPlugins() : Promise.resolve([])),
+    platform: process.platform,
+    libraryDirOf: (pluginId) => getFastTXTBasePath(pluginId),
+    launch: async (pluginId, relPath) => {
+      if (!pluginManager) throw new Error('插件管理器未就绪')
+      const session = pluginManager.sessions.get(mainWindow) || pluginManager.primarySession
+      const result = await pluginManager.launchPluginWithTransition(pluginId, { openRelPath: relPath }, session)
+      if (result && result.success === false) throw new Error(result.error || '启动子程序失败')
+    },
+    dialog: createDialogAdapter({
+      dialog,
+      getParent: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+      getLocale: () => settingsStore.get('locale', 'zh')
+    })
+  })
+  openWithReady = true
+
+  // 冷启动带来的文件 + ready 前排队的事件, 按到达顺序依次处理
+  const queuedOpenFiles = [
+    ...(startupOpenFile ? [startupOpenFile] : []),
+    ...pendingOpenFiles
+  ]
+  pendingOpenFiles = []
+  for (const filePath of queuedOpenFiles) openFileFromSystem(filePath)
+
   console.log('[Main] Plugin manager initialized')
 
   // macOS 点击 dock 图标时重新创建窗口
@@ -906,6 +997,9 @@ function registerMusicIPC (pm) {
 //   4) 重名自动加 " (2)", 绝不覆盖已有文件
 // 旧实现用 FileReader 读文本再写盘 + 渲染层直接 unlinkSync: 丢 BOM/编码、覆盖重名、
 // 写失败仍删源文件、无批量反馈 —— 全部由这里替代。
+//
+// 决策77 提醒: 这里的白名单和 manifest.fileTypes 是两个入口的两份声明
+// (拖入导入 vs 系统「打开方式」), 新增扩展名时两处都要加。
 const IMPORT_EXTS = {
   'fast-txt': ['.txt', '.md'],
   // FastCmdPlatform 允许用 FASTCMD_PLATFORM 覆盖平台做回归测试, 主进程读同一个 env 保持一致

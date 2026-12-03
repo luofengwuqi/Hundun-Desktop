@@ -38,6 +38,8 @@ const SHORTCUT_GUIDE_ZH = `# 快捷键操作指南
 | Ctrl + D | 复制当前行 |
 | Ctrl + Z | 撤销 |
 | Ctrl + Y | 重做 |
+| Ctrl + = / Ctrl + - | 放大 / 缩小字号（只缩放正文，不缩放窗口） |
+| Ctrl + 滚轮 | 同上，滚轮缩放字号 |
 | Tab | 插入两个空格 |
 | Esc | 关闭编辑器 |
 
@@ -91,6 +93,8 @@ drop into the shredder to delete permanently.
 | Ctrl + D | Duplicate current line |
 | Ctrl + Z | Undo |
 | Ctrl + Y | Redo |
+| Ctrl + = / Ctrl + - | Zoom font size in / out (text only, not the window) |
+| Ctrl + scroll | Same, zoom the font with the wheel |
 | Tab | Insert two spaces |
 | Esc | Close the editor |
 
