@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron')
+const { app, BrowserWindow, ipcMain, shell, dialog, Menu } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { PluginManager } = require('./plugin-manager')
@@ -9,6 +9,7 @@ const gitService = require('./git-service')
 const updateService = require('./update-service')
 const updateInstaller = require('./update-installer')
 const { pickFileFromArgv, createDialogAdapter, createOpenWithService } = require('./open-with')
+const { clearPersistedZoom, resetWebContentsZoom } = require('./zoom-guard')
 
 // ========== 应用数据目录 (决策47: 安装位置自适应 / 决策63: Windows 固定落 %APPDATA%) ==========
 // 开发态/显式便携 (--portable): exe (或项目根) 旁 user-data;
@@ -20,6 +21,11 @@ const userDataDir = resolveUserDataDir()
 
 // 覆盖 Electron 的默认 userData 路径
 app.setPath('userData', userDataDir)
+
+// 启动早期清空 Chromium 持久化的页面缩放 (见 zoom-guard.js):
+// 用户误触 Ctrl+- 会把 FastTXT 缩到 -12.5 并写进 Preferences, 重启/更新后自动恢复。
+// 必须建窗前清空, 才能零闪烁 (页面加载后 reset 会先小一下再跳回)。
+clearPersistedZoom(path.join(userDataDir, 'Preferences'), { log: (msg) => console.log(msg) })
 
 // 决策63: 旧版 Windows 数据在 <安装目录>/user-data, 首次启动补齐到新的 userData 目录
 if (app.isPackaged && !isPackagedPortableMode()) {
@@ -236,6 +242,8 @@ function createWindow (label = 'main') {
   // 注意: 页面重载 (dev 下 Vite HMR 全量刷新、生产下任何 reload) 都会再次触发本事件,
   // 若此时本会话子程序窗口可见, 直接 show() 会造成"母程序和子程序同时运行"
   win.webContents.on('did-finish-load', () => {
+    // 第二道防线: 运行时若有其它途径改过 zoom, 归零并顺带清掉该 host 的持久化记录
+    resetWebContentsZoom(win.webContents)
     if (win && !win.isVisible()) {
       maybeShowMainWindow('did-finish-load', win)
     }
@@ -280,12 +288,42 @@ function broadcastToSessionMains (channel, payload) {
   }
 }
 
+// 禁用整窗缩放快捷键: Electron 默认菜单的 Zoom In/Out/Actual Size 绑定 Ctrl+=/Ctrl+-/Ctrl+0,
+// 会放大/缩小整个 webContents, 子程序比例会崩 (字号缩放已由 FastTXT 渲染层自行实现, 见
+// plugins/fast-txt/js/keyboard.js 的 Ctrl+= / Ctrl+- 拦截)。这里重建应用菜单, 只去掉 zoom
+// 三项, 复制粘贴/DevTools/刷新等其余默认 accelerator 全部保留。
+const disableWindowZoomShortcuts = () => {
+  try {
+    const menu = Menu.getApplicationMenu()
+    if (!menu) return
+    const viewItem = menu.items.find((item) => item.role === 'viewmenu')
+    if (!viewItem || !viewItem.submenu) return
+    const zoomRoles = ['zoomin', 'zoomout', 'resetzoom']
+    if (!viewItem.submenu.items.some((item) => zoomRoles.includes(item.role))) return
+    const template = viewItem.submenu.items
+      .filter((item) => !zoomRoles.includes(item.role))
+      .map((item) => ({ role: item.role, type: item.type }))
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'fileMenu' },
+      { role: 'editMenu' },
+      { role: 'viewMenu', submenu: template },
+      { role: 'windowMenu' },
+      { role: 'help' }
+    ]))
+    console.log('[Main] 已禁用 Ctrl+=/Ctrl+-/Ctrl+0 整窗缩放')
+  } catch (e) {
+    console.warn('[Main] 禁用整窗缩放快捷键失败 (不影响启动):', e.message)
+  }
+}
+
 // 应用准备就绪
 app.whenReady().then(() => {
   // 单实例锁失败的那一个进程只负责把参数交给第一个进程 (触发 second-instance),
   // 自己不能继续建窗口 —— 否则两个进程共用同一份 userData, 会出现双窗口/插件占用冲突。
   // 决策77 起「打开方式」经常以第二次启动的形态到来, 这条防线必须有。
   if (!gotTheLock) return
+
+  disableWindowZoomShortcuts()
 
   mainWindow = createWindow('main')
   

@@ -4,6 +4,18 @@
 
 ---
 
+## 2026-12-03（第二次发行：2026.4.6）
+
+### fix: 禁用整窗缩放并清除已持久化的缩放（决策79）
+
+- [x] **问题**: 2026.4.5 只在 FastTXT 编辑器视图拦截了 `Ctrl+=` / `Ctrl+-`，但 Electron 默认菜单的 Zoom In/Out/Reset 绑定同样的按键，在文件列表视图和其他子程序里依然会把**整个窗口**放大缩小；Chromium 还会把缩放级别写进 `<userData>/Preferences` 的 `partition.per_host_zoom_levels`，用户误触 `Ctrl+-` 后即使更新、重启也回不到 100%
+- [x] **第一道防线（启动早期）**: `src/main/zoom-guard.js` 的 `clearPersistedZoom()` 在创建任何窗口之前清空持久化记录 —— 必须建窗前清才能零闪烁，否则页面会先小一下再跳回；只改 `per_host_zoom_levels`，`Preferences` 其余字段原样保留，临时文件 + rename 原子写，文件损坏或被占用时放弃并交给第二道防线
+- [x] **第二道防线（菜单）**: `disableWindowZoomShortcuts()` 重建应用菜单，只去掉 `viewMenu` 里的 `zoomin` / `zoomout` / `resetzoom` 三项，复制粘贴、DevTools、刷新等其余默认 accelerator 全部保留，重复调用幂等
+- [x] **第三道防线（运行时兜底）**: 母窗口与每个子程序窗口 `did-finish-load` 后 `resetWebContentsZoom()`，发现非 0 则归零，`setZoomLevel(0)` 同时会再次清掉该 host 的持久化记录
+- [x] **验证**: `scripts/test-zoom-guard.js` 17/17（纯 Node：清空持久化记录 / 保留其余字段 / 损坏文件不破坏 / 归零 / 幂等 / 异常不崩）；`scripts/test-zoom-disable.js` 6/6（Electron：zoom 三项消失、editMenu 与 DevTools 保留、幂等）
+
+---
+
 ## 2026-12-03
 
 ### feat: FastTXT 编辑器字号快捷键（决策78）

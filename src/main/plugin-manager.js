@@ -18,6 +18,7 @@ const { resolvePluginsDirs } = require('./paths')
 const { checkPlatformSupport } = require('./platform-support')
 // 决策77: 系统「打开方式」要求的待打开文件, 以启动参数形式交给 plugin-preload
 const { OPEN_FILE_ARG_PREFIX } = require('./open-with')
+const { resetWebContentsZoom } = require('./zoom-guard')
 const PluginLoader = require(fs.existsSync(path.join(__dirname, 'plugin-loader.js'))
   ? './plugin-loader'
   : '../shared/plugin-loader')
@@ -706,6 +707,8 @@ class PluginManager {
       // 注入插件预加载脚本
       pluginWindow.webContents.on('did-finish-load', () => {
         console.log(`[PluginManager] Plugin page loaded: ${pluginId}`)
+        // 页面缩放归零兜底: 防运行时其它途径改过 zoom (持久化脏值已在启动早期清除)
+        resetWebContentsZoom(pluginWindow.webContents)
         // 焦点描边兜底 (宿主侧): 干掉 UA 默认描边。
         // Chromium 的 :focus 描边色取系统 GTK 主题高亮色，部分主题下会冒出
         // 一圈与本界面毫无关系的黄/橙色框；内置插件各自 base.css 里也有同款规则，
