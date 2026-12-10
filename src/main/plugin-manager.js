@@ -654,9 +654,13 @@ class PluginManager {
         // 不立即显示，等过渡动画就绪
       })
 
-      // 子程序从最小化恢复 (任务栏/程序坞点击) → 再次隐藏本会话母程序, 维持会话内互斥
-      // (最小化时母程序已恢复可见, 见 minimizePlugin)
+      // 子程序重新可见 (任务栏恢复 / show / focus) → 隐藏本会话母程序, 维持会话内互斥
+      // (最小化本身不再弹母程序, 见 minimizePlugin 的 2026-12-09 修订)
       const onPluginWindowVisible = () => {
+        if (pluginWindow.isDestroyed()) return
+        // 最小化状态下的 focus/show 抖动一律忽略 (部分窗口管理器在 minimize 前后补发 focus),
+        // 否则会误清最小化标记, 把母程序又藏回去 / 误判可见性
+        if (pluginWindow.isMinimized()) return
         this.pluginMinimized.delete(pluginId)
         const ownerSession = this.pluginOwner.get(pluginId)
         if (ownerSession) {
@@ -1021,31 +1025,21 @@ class PluginManager {
 
   /**
    * 最小化插件窗口
-   * 会话内互斥不变式 (决策38/45): 最小化后 isVisible() 返回 false,
-   * 该会话将没有任何可见窗口 → 立即恢复母程序, 保证「不会两个都没了」;
-   * 子程序随后从任务栏恢复时, 母程序会被再次隐藏 (见 startPlugin 的 restore/show 监听)
+   *
+   * 决策52 原设计: 最小化后恢复母程序, 保证会话「不会两个都没了」。
+   * 2026-12-09 按用户要求改为**不弹母程序** —— 子程序只缩到任务栏, 屏幕上不出现任何窗口;
+   * 从任务栏点回来仍是该子程序 (restore/focus → _hideMainForPlugin 维持互斥)。
+   * 母程序只在子程序**真正关闭**(closed) 或 returnToParent 时恢复。
    * @param {string} pluginId - 插件ID
    * @returns {boolean} 是否成功最小化
    */
   minimizePlugin(pluginId) {
     const pluginWindow = this.windows.get(pluginId)
     if (!pluginWindow || pluginWindow.isDestroyed()) return false
-    // 先打标记: Electron 的 isVisible() 在 minimize() 之后有状态延迟,
-    // 不打标记会导致母程序恢复逻辑误判「子程序仍可见」而被跳过
+    // 打标记: Electron 的 isVisible() 在 minimize() 之后有状态延迟,
+    // 不打标记会让「是否有可见窗口」误判 (母程序 show 拦截 / 镜像占用判定)
     this.pluginMinimized.set(pluginId, true)
     pluginWindow.minimize()
-    const owner = this.pluginOwner.get(pluginId)
-    if (owner) {
-      // 恢复动作延到下一拍再执行:
-      // ① 让 minimize() 的状态先落地 (isVisible 有延迟);
-      // ② 若这期间窗口已被 restore (标记被清), 说明又可见了 → 不能再把母程序拉起来
-      //    (防重复点击最小化 + 延迟处理导致的「母子双可见」竞态)
-      setImmediate(() => {
-        if (pluginWindow.isDestroyed()) return
-        if (!this.pluginMinimized.get(pluginId)) return
-        this._recoverMainWindowIfIdle(owner, 'plugin minimized')
-      })
-    }
     return true
   }
 

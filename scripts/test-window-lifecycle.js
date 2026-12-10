@@ -31,12 +31,18 @@ const visibleWindows = () =>
   BrowserWindow.getAllWindows().filter(w => !w.isDestroyed() && w.isVisible())
 
 // 断言互斥 + "至少一个可见"
-const checkInvariant = (label, mainWin) => {
+/**
+ * 会话内互斥不变式:
+ *   默认要求「母子不同时可见, 且至少一个可见」。
+ *   2026-12-09 起最小化子程序不再弹母程序 → 该场景允许「全隐藏」
+ *   (此时子程序在任务栏, 由调用方另断言 isMinimized)。
+ */
+const checkInvariant = (label, mainWin, allowAllHidden = false) => {
   const vis = visibleWindows()
   const mainVisible = vis.includes(mainWin)
   const pluginVisible = vis.length - (mainVisible ? 1 : 0)
   const exclusive = !(mainVisible && pluginVisible > 0)
-  const atLeastOne = vis.length >= 1
+  const atLeastOne = vis.length >= 1 || allowAllHidden
   check(`${label}: 互斥 (母=${mainVisible}, 子可见=${pluginVisible}, 总可见=${vis.length})`,
     exclusive && atLeastOne, `违规=${!exclusive ? '双可见' : (!atLeastOne ? '全隐藏' : '无')}`)
 }
@@ -197,9 +203,10 @@ app.whenReady().then(async () => {
       minimized = pWin.isMinimized() === true
     }
     check(`J. ${pluginId} 最小化按钮生效 (窗口已最小化)`, minimized === true)
-    check(`J. ${pluginId} 最小化后母程序恢复可见 (会话不变量)`, mainWindow.isVisible() === true,
+    // 2026-12-09 起: 最小化子程序**不再**弹母程序 (只缩到任务栏, 屏幕无窗口)
+    check(`J. ${pluginId} 最小化后母程序保持隐藏 (不弹母程序)`, mainWindow.isVisible() === false,
       `mainVisible=${mainWindow.isVisible()}`)
-    checkInvariant(`J.${pluginId}`, mainWindow)
+    checkInvariant(`J.${pluginId}`, mainWindow, true)
 
     // 模拟任务栏恢复子程序 → 母程序必须再次隐藏 (会话内互斥)
     // 轮询: 窗口管理器的 restore/show/focus 事件有延迟, 固定 sleep 会偶发失败
