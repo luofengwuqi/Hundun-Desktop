@@ -4,7 +4,7 @@
 
 ---
 
-## 2026-12-15（发行：2026.4.7，待手动验证后发布）
+## 2026-12-15（发行：2026.4.7）
 
 ### feat: 「打开方式」重构为文件模式 + 母子过渡动画 + 文件图标（决策80）
 
@@ -21,7 +21,7 @@
 - [x] **母程序按 Esc / ✕ 退出也走 CRT 关机（音效不截断）**: `quitApp` 原先直接 `window-close`（延迟 1000ms 等退出音效），视觉上是硬切。现在与「进入子程序」「子程序退出」共用同一套 CRT 语言：0~200ms `crtOff` 收束成过曝亮线 → 200ms 通过新增的 `window-hide` IPC 隐藏窗口（渲染进程仍在，退出音效在后台继续播）→ 1000ms 音效播完后发 `window-close` 真正销毁进程。加 `isQuitting` 防连按重复关窗。
 - [x] **文件图标（用户设想，采纳）**: 新增 `scripts/gen-file-icons.js`（零依赖手写 PNG/ICO，16×16 像素网格）：竖版纸张 + 右上折角 + 深色描边 + 奶油白纸面 + 底部品红色带，`.md` 纸面是霓虹青粗体 M，`.txt` 是四条错落文字线。Windows：NSIS 安装时释放 `file-icons/*.ico` 并把 ProgID `DefaultIcon` 从 `exe,0` 改为对应 ico，卸载清理；Linux：`extraResources` 带 `build/file-icons`，自定义 deb `afterInstall / afterRemove` 模板把 hicolor 图标装进 `/usr/share/icons/hicolor` 并刷新缓存（AppImage 无系统级安装，不处理）。**仍不抢默认关联**，只在用户自己选了本程序为默认后生效
 - [x] **验证**: `scripts/test-open-with.js` 重写为 28 项（原位打开零弹窗 / 绝对路径 / 多候选 / 失败不影响原文件 / 旧搬运 API 已移除）；CDP 端到端：文件模式 11/11、普通模式 6/6、过渡时序 4/4；淡入时序专项（真实 BrowserWindow：压扁先于 show / 开机在 show 后 / 内联样式已清 / show 仅一次）5/5；Electron 回归 mirror-lock 20 / window-lifecycle 61 / settings-ipc 17 / fasttxt-rename-guide 15 / md-preview 48 全过；deb 构建通过，解包确认 `resources/file-icons/hicolor/*/mimetypes/` 与 postinst/postrm 内容正确（`test-mirror` 的「级联偏移」一项在改动前即失败，属 Wayland 定位差异，与本决策无关）
-- [ ] **发布**: 版本号尚未改为 2026.4.7，等待手动验证通过后再改版本、构建三平台安装包并发布到 Gitee / GitHub，同时下线云端 2026.4.6 安装包
+- [x] **发布**: 版本号改为 2026.4.7，构建三平台安装包并发布到 Gitee / GitHub，同时下线云端 2026.4.6 安装包
 
 ---
 
