@@ -78,9 +78,9 @@ const maskClass = computed(() => ({
   pointer-events: none;
 }
 
-/* Phase: entering - slide down from top */
+/* Phase: entering - 快速拉下 (决策80: 240ms, 原先 0.9s 太拖沓) */
 .mask-entering {
-  animation: maskSlideDown 0.9s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  animation: maskSlideDown 240ms cubic-bezier(0.2, 0, 0.4, 1) forwards;
 }
 
 /* Phase: visible - fully covering */
@@ -88,9 +88,9 @@ const maskClass = computed(() => ({
   transform: translateY(0);
 }
 
-/* Phase: exiting - slide up from bottom */
+/* Phase: exiting - 快速淡出, 露出正在 CRT 开机的母程序界面 (决策80 补充) */
 .mask-exiting {
-  animation: maskSlideUp 0.9s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  animation: maskFadeOut 300ms ease-out forwards;
 }
 
 /* Phase: hidden */
@@ -150,6 +150,11 @@ const maskClass = computed(() => ({
   100% {
     transform: translateY(100%);
   }
+}
+
+@keyframes maskFadeOut {
+  0% { opacity: 1; }
+  100% { opacity: 0; visibility: hidden; }
 }
 
 @keyframes dotPulse {

@@ -157,6 +157,48 @@ body {
   overflow: hidden;
 }
 
+/* CRT 关机 (决策80 补充): 进入子程序时, 母程序界面纵向收束成一条过曝亮线再消失 */
+.console.crt-off {
+  animation: crtOff 200ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  transform-origin: center center;
+}
+
+@keyframes crtOff {
+  0% {
+    transform: scaleY(1) scaleX(1);
+    filter: brightness(1) saturate(1);
+  }
+  60% {
+    transform: scaleY(0.02) scaleX(1);
+    filter: brightness(3) saturate(0.8);
+  }
+  100% {
+    transform: scaleY(0.006) scaleX(0.4);
+    filter: brightness(5) saturate(0.4);
+  }
+}
+
+/* CRT 开机 (决策80 补充): 子程序返回母程序时, 界面从一条水平亮线纵向展开 */
+.console.crt-on {
+  animation: crtOn 300ms cubic-bezier(0.2, 0, 0.4, 1) forwards;
+  transform-origin: center center;
+}
+
+@keyframes crtOn {
+  0% {
+    transform: scaleY(0.006) scaleX(0.4);
+    filter: brightness(5) saturate(0.4);
+  }
+  45% {
+    transform: scaleY(0.03) scaleX(1);
+    filter: brightness(2.4) saturate(0.8);
+  }
+  100% {
+    transform: scaleY(1) scaleX(1);
+    filter: brightness(1) saturate(1);
+  }
+}
+
 /* 子程序模式 - 自适应窗口大小，去掉圆角 */
 .console.child-mode {
   width: 100%;

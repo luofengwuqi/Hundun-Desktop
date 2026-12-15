@@ -1,6 +1,6 @@
 <template>
   <!-- 单一 .console 容器，始终存在 -->
-  <div class="console" :class="{ 'light-mode': !isDarkMode }">
+  <div class="console" :class="{ 'light-mode': !isDarkMode, 'crt-on': crtOn, 'crt-off': crtOff }">
 
     <!-- ===== 母程序视图 ===== -->
     <div class="parent-view">
@@ -222,6 +222,22 @@ const t = (key, params = {}) => i18nStore.t(key, params)
 // 过渡动画由主进程协调，母程序只负责卡带UI和按钮事件
 const maskPhase = ref('hidden')
 const isTransitioning = ref(false)
+// 母程序 CRT 开机动画 (决策80 补充): 子程序返回时界面从一条亮线展开
+const crtOn = ref(false)
+// 母程序 CRT 关机动画 (决策80 补充): 进入子程序时界面收束成一条亮线再消失
+const crtOff = ref(false)
+const CRT_OFF_MS = 200
+// 退出流程已启动 (头部 ✕ / Esc 共用), 防止连按重复发 window-close
+const isQuitting = ref(false)
+// 蒙版动画计时器 (进入: 拉下后启动子程序; 退出: 动画结束复位)
+let maskTimer = null
+const MASK_EXIT_MS = 300
+const clearMaskTimer = () => {
+  if (maskTimer) {
+    clearTimeout(maskTimer)
+    maskTimer = null
+  }
+}
 
 // ========== 母程序状态 ==========
 const isDarkMode = computed(() => themeStore.isDarkMode)
@@ -355,7 +371,22 @@ const toggleTheme = () => {
 
 // ========== 退出程序 ==========
 const quitApp = () => {
+  if (isQuitting.value) return
+  isQuitting.value = true
   playSound('exit')
+  // 与进入子程序 / 子程序退出同一套视觉语言:
+  //   0~200ms   CRT 关机收束成一条过曝亮线 (动画播完)
+  //   200ms     隐藏窗口 (进程继续跑, 退出音效在后台播完)
+  //   1000ms    音效播完, 通知主进程关窗销毁进程
+  crtOff.value = true
+  setTimeout(() => {
+    try {
+      const { ipcRenderer } = require('electron')
+      ipcRenderer.send('window-hide')
+    } catch (e) {
+      if (window.electronAPI && window.electronAPI.windowHide) window.electronAPI.windowHide()
+    }
+  }, CRT_OFF_MS + 10)
   setTimeout(() => {
     try {
       const { ipcRenderer } = require('electron')
@@ -514,8 +545,13 @@ const launchApp = async (plugin) => {
   try {
     playSound('OK')
 
+    // 过渡 (决策80): 母程序先 CRT 关机 (界面收束成一条亮线), 再交给子程序 CRT 开机 ——
+    // 进入与退出用同一套视觉语言, 不再使用 Loading 蒙版
+    crtOff.value = true
+    await sleep(CRT_OFF_MS)
+
     // 通过主进程启动子程序 BrowserWindow
-    // 主进程会协调过渡动画（遮罩覆盖母程序 → 显示子程序窗口 → 遮罩退出）
+    // 主进程负责: 隐藏母窗口 → 子窗口以淡入 + CRT 开机方式出现
     try {
       const { ipcRenderer } = require('electron')
       const result = await ipcRenderer.invoke('plugin-manager:launch', plugin.id, {
@@ -525,6 +561,7 @@ const launchApp = async (plugin) => {
         console.error('Plugin launch failed:', result?.error)
         rollbackSlot(plugin)
         playSound('error')
+        crtOff.value = false
         showModal('❌', t('error.launchFailed'), result?.error || t('error.unknownError'), [
           { text: t('cartridge.ok'), class: 'primary', action: closeModal }
         ])
@@ -533,10 +570,12 @@ const launchApp = async (plugin) => {
       console.error('Failed to launch plugin window:', e)
       rollbackSlot(plugin)
       playSound('error')
+      crtOff.value = false
       showModal('❌', t('error.launchFailed'), e.message, [
         { text: t('cartridge.ok'), class: 'primary', action: closeModal }
       ])
     }
+    // 成功路径: 母窗口已被主进程 hide, crt-off 留着 (下次回到母程序时由 crt-on 接管)
   } finally {
     isTransitioning.value = false
   }
@@ -930,6 +969,10 @@ const continueToChild = async () => {
       
       const plugin = slotPlugin.value
 
+      // 过渡 (决策80): 母程序先 CRT 关机, 再交给子程序 CRT 开机
+      crtOff.value = true
+      await sleep(CRT_OFF_MS)
+
       // 通过主进程启动插件 BrowserWindow
       try {
         const { ipcRenderer } = require('electron')
@@ -940,6 +983,7 @@ const continueToChild = async () => {
         if (!result || !result.success) {
           console.error('Failed to relaunch plugin window:', result?.error)
           playSound('error')
+          crtOff.value = false
           showModal('❌', t('error.launchFailed'), result?.error || t('error.unknownError'), [
             { text: t('cartridge.ok'), class: 'primary', action: closeModal }
           ])
@@ -947,6 +991,7 @@ const continueToChild = async () => {
       } catch (e) {
         console.error('Failed to launch plugin window:', e)
         playSound('error')
+        crtOff.value = false
         showModal('❌', t('error.launchFailed'), e.message, [
           { text: t('cartridge.ok'), class: 'primary', action: closeModal }
         ])
@@ -1083,6 +1128,8 @@ let unsubscribeRoleChange = null
 let unsubscribePluginState = null
 let unsubscribePluginReclaimed = null
 let unsubscribeConfigChanged = null
+let unsubscribeTransitionExit = null
+let unsubscribeTransitionDone = null
 
 // 收回插槽里的卡带 (该应用已不属于本会话)
 const releaseSlot = (pluginId) => {
@@ -1176,6 +1223,35 @@ onMounted(async () => {
     console.warn('[App] Failed to register mirror handlers:', e)
   }
 
+  // ========== 母↔子过渡 (决策80) ==========
+  // 子程序退出时主进程先 show 母窗口再发 transition:exit → 蒙版向上滑出露出母程序;
+  // transition:done → 复位 hidden (主进程在动画结束后发)
+  try {
+    const { ipcRenderer } = require('electron')
+    const onIpc = (channel, cb) => {
+      ipcRenderer.on(channel, cb)
+      return () => ipcRenderer.removeListener(channel, cb)
+    }
+    unsubscribeTransitionExit = onIpc('transition:exit', () => {
+      clearMaskTimer()
+      // 母窗口重新显示: 关掉进入时留下的关机态, 播放开机动画
+      crtOff.value = false
+      maskPhase.value = 'hidden'
+      crtOn.value = true
+      maskTimer = setTimeout(() => {
+        maskTimer = null
+        maskPhase.value = 'hidden'
+        crtOn.value = false
+      }, MASK_EXIT_MS)
+    })
+    unsubscribeTransitionDone = onIpc('transition:done', () => {
+      clearMaskTimer()
+      maskPhase.value = 'hidden'
+    })
+  } catch (e) {
+    console.warn('[App] Failed to register transition handlers:', e)
+  }
+
   // 在别处运行的插件 (徽章 + 冲突拦截)
   await refreshForeignPlugins()
   try {
@@ -1238,6 +1314,11 @@ onUnmounted(() => {
   unsubscribePluginReclaimed = null
   safeUnsub(unsubscribeConfigChanged)
   unsubscribeConfigChanged = null
+  safeUnsub(unsubscribeTransitionExit)
+  unsubscribeTransitionExit = null
+  safeUnsub(unsubscribeTransitionDone)
+  unsubscribeTransitionDone = null
+  clearMaskTimer()
 })
 </script>
 
