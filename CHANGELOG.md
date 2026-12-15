@@ -1,6 +1,27 @@
 # HundunDesktop - 更新日志
 
-> 最后更新: 2026-12-03
+> 最后更新: 2026-12-15
+
+---
+
+## 2026-12-15（发行：2026.4.7，待手动验证后发布）
+
+### feat: 「打开方式」重构为文件模式 + 母子过渡动画 + 文件图标（决策80）
+
+- [x] **推翻决策77 的搬运设计**: 77 把「用 HundunDesktop 打开」的文件搬进 FastTXT 数据目录并弹「移动 / 仅复制」询问，原文件被挪走、多出副本、每次都弹窗。现在带文件启动 = **文件模式**：文件留在原位置，不询问，`open-with.js` 只负责选子程序并把**绝对路径**交给插件；`importIntoLibrary` / `askImportMode` 与相关文案全部删除
+- [x] **文件模式生命周期**: 冷启动 `process.argv` 带文件 → `index.js` 置 `fileMode=true`，`whenReady` **不创建母窗口**，只给 `PluginManager` 注册 `main:null` 的 `file` 会话（`addSession` 支持无母窗口），`startPlugin` 直接建子程序窗口；子程序关闭或打开失败（文件不存在 / 不支持 / 取消 / 启动异常）都 `app.quit()`，不留无窗口僵尸进程。普通启动 `fileMode` 恒为 false，母窗口 / 镜像 / 过渡 / 二次启动聚焦全部不变
+- [x] **原位读写 API**: `plugin-preload` 暴露 `hundun.openFile.{getInitialPath,isFileMode,read,write,exitFileMode}` ↔ 主进程 `plugin:openFile.read/write/exit`；`PluginManager.openFileAuth` 按**窗口**登记宿主授权的绝对路径（插件不能借这条通道读写任意文件），`write` 走临时文件 + rename 原子写
+- [x] **FastTXT 外部文档**: 新增 `js/external-doc.js`，外部文档与库内文件同构但带 `isExternal + absolutePath`，**不进 `files[]`、不写排序文件、不参与回收站 / 书签 / 同步**；`open-with.js` 收到路径直接进编辑器；自动保存 / `Ctrl+S` / `closeEditor` / `beforeunload` 识别外部文档走 `openFile.write`；编辑器内 Esc 与头部 ✕ 在文件模式下先保存再 `exitFileMode()`，普通模式照旧 `returnToParent`
+- [x] **母子过渡动画（解决切换生硬）**: 原先进入是 `hide()` 母窗口 + `show()` 子窗口的硬切，母程序的 `LoadingMask` 与 `transition:exit` 监听都是死代码。现在**进入** = 蒙版 240ms 拉下盖住母程序后再启动子窗口，子窗口 `setOpacity(0)` → `show()` → 180ms 淡入，交接在蒙版之下；**退出** = 子窗口 180ms 淡出（主进程 `setOpacity`，不依赖插件实现蒙版）→ 母窗口出现并 300ms 滑开蒙版。返回总时长 **~500ms**（原 1800ms）
+- [x] **修「返回母程序像先最小化再弹出」（CRT 关机/开机过渡）**: 子程序可以被拖到屏幕任意位置，而母窗口停在原处。**先试过让母窗口跟随子窗口位置**（`setBounds` / `setPosition`），实测在 Wayland 下**完全无效**——GNOME 合成器禁止客户端自行定位顶层窗口，`getBounds` 也不可靠（隐藏→显示后位置被重置）。改为**视觉衔接**掩盖位置跳变：子程序退场时宿主注入 **CRT 关机**动画（页面纵向收束成一条过曝亮线再淡出，`plugin:transition-enter` 触发，200ms，与 `:focus` 兜底同一条 `insertCSS` 注入链，插件无需实现）；母程序返回时播放 **CRT 开机**动画（`.console.crt-on`：从一条亮线纵向展开、亮度回落，300ms），蒙版同步快速淡出。用户注意力被「关机→开机」牵引，位置跳变不再突兀；X11/Windows 下 `setBounds` 可用，但统一走视觉方案保证各平台一致
+- [x] **修「从插槽进入后子程序黑屏」+ `An object could not be cloned`**: 两个问题叠加。① `launchPluginWithTransition` 对**已可见**的窗口（从插槽「继续使用」/ 二次进入）也执行 `_fadeInPluginWindow`，把正在显示的窗口 `setOpacity(0)` 再淡入 —— Wayland 下透明窗口呈黑色，用户看到黑屏。修法 = 调用前判断 `reuseWindow`（窗口存在且可见且未最小化），复用时直接 `show()` 不碰 opacity。② 宿主在 `did-finish-load` 用 `executeJavaScript` 注入 `window.__hundunCrtOn = function () {…}`，赋值表达式的返回值是**函数**，Electron 把它克隆回主进程时报 `An object could not be cloned`；淡入触发处的 IIFE 返回 `undefined` 同理。修法 = 两处表达式末尾都补 `0`，保证返回可序列化值
+- [x] **进入/退出统一为 CRT 关机⇄开机（去掉 Loading 蒙版）**: 进入时母程序不再拉下 Loading 蒙版，改为母程序自身播放 **CRT 关机**（`.console.crt-off`：界面纵向收束成一条过曝亮线，200ms）→ 主进程隐藏母窗口 → 子程序 **CRT 开机**（宿主注入的 `window.__hundunCrtOn()`，页面从一条亮线纵向展开、亮度回落，260ms）→ 淡入。退出则反过来：子程序关机收束 → 母程序开机展开。两个方向同一套视觉语言，`LoadingMask` 不再参与过渡（`maskPhase` 恒为 hidden）
+- [x] **修「进入子程序白屏一下」**: 两层根因 —— ① 子窗口 `BrowserWindow` 没设 `backgroundColor`，Electron 默认白底，而插件 CSS 的深色背景要首帧渲染后才生效，`show()` 早于首帧的那一瞬露出白底；② 淡入在 `show()` 后立即开始，淡入的是一张还没内容的窗口。修法 = 创建子窗口时显式 `backgroundColor`（首帧前也是深底），淡入改为等 `did-finish-load` 后再让一帧才开始。插件可在 manifest 声明 `windowBackgroundColor` 覆盖
+- [x] **修「母程序关机后子程序先显示一整块灰、然后才开机展开」**: 两层根因 —— ① 子窗口在开机动画之前就 `show()`：Wayland 下 `setOpacity(0)` 无效，窗口一显示就是底色；② **更要命的是插件 `body` 自带 `background:#141414`**，即使根元素已压扁成亮线，整块深灰仍铺满窗口 —— 这才是持续看到灰屏的真凶。修法 = 重排时序：窗口保持隐藏 → 页面 `did-finish-load` → `executeJavaScript` 把插件根元素**静态压扁成亮线**并给 `html` 加 `.hundun-crt-squashed`（`html/body` 背景强制 `transparent`，露出窗口的纯黑底）→ `show()`（此刻是黑屏 + 中央亮线，再无灰块）→ 下一帧播放 `.hundun-crt-on` 展开，260ms 动画结束后才移除 squashed 恢复 body 背景；窗口底色改纯黑（黑 + 亮线 = 「屏幕刚点亮」）。三条兜底（超时 / 加载失败 / 压扁 EJ 卡住）都走同一条「先压扁再 show」路径，绝不直接 show 整块底色。顺带修了三个潜伏 bug：① `querySelector('.a, .b, body')` 按文档顺序返回首个匹配，`body` 永远排在插件根元素前，动画全打在 body 上 → 抽出 `_crtSquashJs()` / `_crtExpandJs()` 逐个尝试取第一个存在的根元素；② `webContents.isLoading()` 在 `did-finish-load` 之后仍返回 true 数百毫秒，若用它判断「是否等事件」会永远等不到 → 改为 `did-finish-load` 里置显式标记 `__hundunPageLoaded`；③ `_fadeInPluginWindow` 改为返回 Promise（`show()` 后 resolve），`launchPluginWithTransition` await 它保住「返回即可见」语义，并补 `did-fail-load` / 5s 超时 / 400ms EJ 超时 / 窗口被关的兜底；子窗口定位 `setBounds` 改到 `show()` 之后（Wayland 下对隐藏窗口调用会被 clamp 到 minWidth/minHeight 且不可逆）
+- [x] **母程序按 Esc / ✕ 退出也走 CRT 关机（音效不截断）**: `quitApp` 原先直接 `window-close`（延迟 1000ms 等退出音效），视觉上是硬切。现在与「进入子程序」「子程序退出」共用同一套 CRT 语言：0~200ms `crtOff` 收束成过曝亮线 → 200ms 通过新增的 `window-hide` IPC 隐藏窗口（渲染进程仍在，退出音效在后台继续播）→ 1000ms 音效播完后发 `window-close` 真正销毁进程。加 `isQuitting` 防连按重复关窗。
+- [x] **文件图标（用户设想，采纳）**: 新增 `scripts/gen-file-icons.js`（零依赖手写 PNG/ICO，16×16 像素网格）：竖版纸张 + 右上折角 + 深色描边 + 奶油白纸面 + 底部品红色带，`.md` 纸面是霓虹青粗体 M，`.txt` 是四条错落文字线。Windows：NSIS 安装时释放 `file-icons/*.ico` 并把 ProgID `DefaultIcon` 从 `exe,0` 改为对应 ico，卸载清理；Linux：`extraResources` 带 `build/file-icons`，自定义 deb `afterInstall / afterRemove` 模板把 hicolor 图标装进 `/usr/share/icons/hicolor` 并刷新缓存（AppImage 无系统级安装，不处理）。**仍不抢默认关联**，只在用户自己选了本程序为默认后生效
+- [x] **验证**: `scripts/test-open-with.js` 重写为 28 项（原位打开零弹窗 / 绝对路径 / 多候选 / 失败不影响原文件 / 旧搬运 API 已移除）；CDP 端到端：文件模式 11/11、普通模式 6/6、过渡时序 4/4；淡入时序专项（真实 BrowserWindow：压扁先于 show / 开机在 show 后 / 内联样式已清 / show 仅一次）5/5；Electron 回归 mirror-lock 20 / window-lifecycle 61 / settings-ipc 17 / fasttxt-rename-guide 15 / md-preview 48 全过；deb 构建通过，解包确认 `resources/file-icons/hicolor/*/mimetypes/` 与 postinst/postrm 内容正确（`test-mirror` 的「级联偏移」一项在改动前即失败，属 Wayland 定位差异，与本决策无关）
+- [ ] **发布**: 版本号尚未改为 2026.4.7，等待手动验证通过后再改版本、构建三平台安装包并发布到 Gitee / GitHub，同时下线云端 2026.4.6 安装包
 
 ---
 
