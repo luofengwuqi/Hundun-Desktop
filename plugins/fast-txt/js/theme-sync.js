@@ -47,9 +47,19 @@
       }
     };
 
-    // 窗口关闭前同步保存当前编辑文件
+    // 窗口关闭前保存当前编辑文件。
+    // 库内文件走同步 IPC (render 进程即将销毁, 异步写可能来不及);
+    // 外部文档 (决策80) 没有 sync 通道 —— 退出路径 (exitExternalDoc) 已在关闭前 await 保存,
+    // 这里只在内容与上次保存不同时补一次异步写 (兜底 Alt+F4 / 窗口管理器强制关闭)。
     window.addEventListener('beforeunload', () => {
       if (editingFile && editorContent !== undefined) {
+        if (isExternalDoc(editingFile)) {
+          const api = window.hundun && window.hundun.openFile;
+          if (api && typeof api.write === 'function' && editingFile.content !== editorContent) {
+            api.write(editingFile.absolutePath, editorContent);
+          }
+          return;
+        }
         const subPath = editingFile.parentPath
           ? `${editingFile.parentPath}/${editingFile.name}`
           : editingFile.name;

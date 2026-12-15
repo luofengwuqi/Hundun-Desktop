@@ -9,10 +9,12 @@
 
 const { ipcRenderer } = require('electron')
 
-// ========== 系统「打开方式」(决策77) ==========
-// 宿主在创建插件窗口时用 additionalArguments 传入待打开文件 (相对插件数据目录),
+// ========== 系统「打开方式」(决策77 / 决策80) ==========
+// 宿主在创建插件窗口时用 additionalArguments 传入待打开文件的**绝对路径**,
 // 插件在自己的 init 里用 hundun.openFile.getInitialPath() 同步取到;
 // 若窗口已在运行, 宿主改发 'plugin:open-file' 事件 (见 hundun.openFile.onOpen)。
+// 文件留在原位置 (不搬进数据目录): 插件通过 hundun.openFile.read / write 原位读写,
+// 用户按 ✕ / Esc 退出时由主进程结束整个进程 (文件模式)。
 // 两个入口都不需要插件知道自己是怎么被唤起的, 照常处理"打开某个文件"即可。
 const OPEN_FILE_ARG_PREFIX = '--hundun-open-file='
 const initialOpenPath = (() => {
@@ -335,19 +337,54 @@ window.hundun = {
     }
   },
 
-  // ========== 系统「打开方式」(决策77) ==========
-  // 用户在操作系统里选择「用 HundunDesktop 打开 <文件>」时, 宿主会把文件搬进本插件的
-  // 数据目录, 再把相对路径交过来。插件不必关心原始路径 (它可能已经被移走/删掉了)。
+  // ========== 系统「打开方式」(决策77 / 决策80) ==========
+  // 用户在操作系统里选择「用 HundunDesktop 打开 <文件>」时, 宿主把文件的**绝对路径**交过来。
+  // 文件留在原位置: read / write 走主进程的受限通道 (只允许访问宿主授权的那个文件),
+  // 插件不需要 (也不能) 用通用 fs API 访问外部路径。
   openFile: {
     /**
-     * 启动时带过来的待打开文件 (相对插件数据目录, '/' 分隔)
+     * 启动时带过来的待打开文件绝对路径
      * @returns {string|null} 没有则 null
      */
     getInitialPath: () => initialOpenPath,
 
     /**
+     * 是否处于「文件模式」—— 宿主以某个文件启动且没有母窗口 (决策80)。
+     * 文件模式下按 ✕ / Esc 退出 = 保存 + 关闭子程序 + 结束进程, 不回母程序。
+     * @returns {boolean}
+     */
+    isFileMode: () => !!initialOpenPath,
+
+    /**
+     * 读取外部文件 (宿主授权路径)
+     * @param {string} absolutePath
+     * @returns {Promise<string|null>} 内容; 失败返回 null
+     */
+    read: async (absolutePath) => {
+      return await ipcRenderer.invoke('plugin:openFile.read', absolutePath)
+    },
+
+    /**
+     * 写入外部文件 (宿主授权路径, 原子写)
+     * @param {string} absolutePath
+     * @param {string} content
+     * @returns {Promise<boolean>}
+     */
+    write: async (absolutePath, content) => {
+      return await ipcRenderer.invoke('plugin:openFile.write', absolutePath, content)
+    },
+
+    /**
+     * 文件模式退出: 通知主进程「可以关闭了」(插件已自行保存完毕)
+     * 普通模式下等价于 returnToParent。
+     */
+    exitFileMode: async () => {
+      return await ipcRenderer.invoke('plugin:openFile.exit')
+    },
+
+    /**
      * 订阅「再打开一个文件」事件 —— 窗口已经开着、用户又从系统里打开另一个文件时触发。
-     * @param {(payload: {relPath: string}) => void} callback
+     * @param {(payload: {filePath: string}) => void} callback
      * @returns {() => void} 取消订阅
      */
     onOpen: (callback) => {

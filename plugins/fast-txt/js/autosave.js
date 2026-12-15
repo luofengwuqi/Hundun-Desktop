@@ -1,6 +1,12 @@
     // ========== Auto-save ==========
     const saveEditorContent = async () => {
       if (!editingFile) return;
+      // 外部文档 (决策80): 原位写回, 不进数据目录
+      if (isExternalDoc(editingFile)) {
+        editingFile.content = editorContent;
+        await saveExternalDoc(editorContent);
+        return;
+      }
       const api = fsAPI();
       if (api) {
         const subPath = editingFile.parentPath ? `${editingFile.parentPath}/${editingFile.name}` : editingFile.name;

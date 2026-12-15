@@ -56,6 +56,7 @@ window.electronAPI = {
   windowMinimize: () => ipcRenderer.send('window-minimize'),
   windowMaximize: () => ipcRenderer.send('window-maximize'),
   windowClose: () => ipcRenderer.send('window-close'),
+  windowHide: () => ipcRenderer.send('window-hide'),
   windowPin: (pinned) => ipcRenderer.send('window-pin', pinned),
   windowResize: (width, height) => ipcRenderer.send('window-resize', { width, height }),
   

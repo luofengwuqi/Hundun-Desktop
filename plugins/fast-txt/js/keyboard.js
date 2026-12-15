@@ -187,6 +187,16 @@
         return;
       }
 
+      // 文件模式 (决策80): 外部文档不会回到列表视图, 但兜底 —— 根视图按 Esc 直接退出
+      if (isHostFileMode()) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          exitExternalDoc();
+          return;
+        }
+      }
+
       // Main view - WASD mapped to arrows for gamepad-style navigation
       let mappedKey = key;
       if (mappedKey === 'w' || mappedKey === 'W') mappedKey = 'ArrowUp';

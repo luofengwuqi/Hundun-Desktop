@@ -1,13 +1,13 @@
 /**
- * 系统「打开方式」集成测试 (决策77)
+ * 系统「打开方式」集成测试 (决策77 / 决策80 文件模式)
  *
  * 运行: node scripts/test-open-with.js   (退出码 0 = 全过; 纯 Node, 不依赖 electron)
  *
  * 覆盖:
  *   A. pickFileFromArgv   打包态/开发态/开关/file:// URI/目录/不存在
  *   B. 扩展名归一化 + 候选筛选 (含 platforms 过滤)
- *   C. handleOpenFile     不支持的类型 / 唯一候选 / 多候选 / 取消 /
- *                         已在数据目录 / 移动 / 仅复制 / 重名 / 内容相同复用 / 启动失败
+ *   C. handleOpenFile     不支持的类型 / 唯一候选 / 多候选 / 取消 / 启动失败
+ *                         (决策80: 文件原位打开, 不再询问移动或复制)
  *   D. createDialogAdapter 按钮与返回值映射 (zh/en)
  */
 'use strict'
@@ -119,7 +119,7 @@ console.log('B. 扩展名归一化 + 候选筛选')
   ok('supportedExtList: 去重且忽略无声明插件')
 }
 
-// ---------- C. 主流程 ----------
+// ---------- C. 主流程 (决策80: 原位打开, 不搬文件) ----------
 console.log('C. handleOpenFile')
 
 function makeDialog (script = {}) {
@@ -133,11 +133,6 @@ function makeDialog (script = {}) {
       log.push(['choose', fileName, candidates.map((c) => c.id)])
       return script.choose === undefined ? null : script.choose
     },
-    async askImportMode ({ fileName, pluginName }) {
-      log.push(['import', fileName, pluginName])
-      return script.import === undefined ? null : script.import
-    },
-    async notifyImportFailed (err) { log.push(['import-failed', err]) },
     async notifyLaunchFailed (err) { log.push(['launch-failed', err]) }
   }
 }
@@ -151,8 +146,7 @@ function makeDeps (dialog, overrides = {}) {
       { id: 'fast-txt', name: 'FastTXT', fileTypes: ['.txt', '.md'] },
       { id: 'task', name: 'TASK' }
     ],
-    libraryDirOf: (pluginId) => libDir(pluginId),
-    launch: overrides.launch || (async (pluginId, relPath) => { launched.push([pluginId, relPath]) })
+    launch: overrides.launch || (async (pluginId, absolutePath) => { launched.push([pluginId, absolutePath]) })
   }
   return { deps, launched }
 }
@@ -191,76 +185,45 @@ const run = (filePath, script, overrides) => {
     ok('不支持的类型 → 提示并列出可打开类型')
   }
 
-  // 4. 唯一候选 + 移动
+  // 4. 唯一候选 → 原位打开, 不询问, 不复制, 不移动
   {
-    const src = writeFile(path.join(outside, 'move-me.md'), '# move')
-    const { result, dialog, launched } = await run(src, { import: 'move' })
+    const src = writeFile(path.join(outside, 'readme.md'), '# stay here')
+    const { result, dialog, launched } = await run(src, {})
     assert.ok(result.ok, JSON.stringify(result))
     assert.strictEqual(result.pluginId, 'fast-txt')
-    assert.strictEqual(result.relPath, 'move-me.md')
-    assert.strictEqual(fs.existsSync(src), false)
-    assert.strictEqual(fs.readFileSync(path.join(libDir('fast-txt'), 'move-me.md'), 'utf8'), '# move')
-    assert.deepStrictEqual(launched, [['fast-txt', 'move-me.md']])
-    assert.deepStrictEqual(dialog.log.map((r) => r[0]), ['import'])
-    ok('唯一候选跳过选择 + 移动进数据目录 + 删源')
+    assert.strictEqual(result.filePath, src, '返回的是绝对路径')
+    assert.deepStrictEqual(launched, [['fast-txt', src]], 'launch 收到绝对路径')
+    assert.deepStrictEqual(dialog.log, [], '全程没有任何弹窗')
+    assert.strictEqual(fs.readFileSync(src, 'utf8'), '# stay here', '原文件原样保留')
+    assert.strictEqual(fs.existsSync(path.join(libDir('fast-txt'), 'readme.md')), false, '数据目录里没有副本')
+    ok('唯一候选 → 直接把绝对路径交给子程序, 文件留在原位置, 零弹窗')
   }
 
-  // 5. 唯一候选 + 仅复制
+  // 5. file:// URI → 还原成绝对路径交给子程序
   {
-    const src = writeFile(path.join(outside, 'copy-me.txt'), 'copy')
-    const { result } = await run(src, { import: 'copy' })
+    const src = writeFile(path.join(outside, 'uri.txt'), 'uri')
+    const { result, launched } = await run('file://' + encodeURI(src), {})
     assert.ok(result.ok)
-    assert.strictEqual(fs.existsSync(src), true)
-    assert.strictEqual(fs.readFileSync(path.join(libDir('fast-txt'), 'copy-me.txt'), 'utf8'), 'copy')
-    ok('仅复制 → 源文件保留, 库里有一份')
+    assert.deepStrictEqual(launched, [['fast-txt', src]])
+    ok('file:// URI 输入 → launch 收到规范化绝对路径')
   }
 
-  // 6. 在询问处取消
-  {
-    const src = writeFile(path.join(outside, 'cancel-me.md'), 'x')
-    const { result, launched } = await run(src, { import: null })
-    assert.strictEqual(result.reason, 'cancelled')
-    assert.strictEqual(fs.existsSync(src), true)
-    assert.strictEqual(fs.existsSync(path.join(libDir('fast-txt'), 'cancel-me.md')), false)
-    assert.strictEqual(launched.length, 0)
-    ok('拒绝导入 → 取消, 文件与程序都不动')
-  }
-
-  // 7. 文件已在数据目录里 → 不问, 直接开
-  {
-    const inside = writeFile(path.join(libDir('fast-txt'), 'already.md'), 'in library')
-    const { result, dialog } = await run(inside, {})
-    assert.ok(result.ok)
-    assert.strictEqual(result.relPath, 'already.md')
-    assert.deepStrictEqual(dialog.log, [])
-    ok('已在数据目录 → 跳过询问, 也没有任何弹窗')
-  }
-
-  // 8. 在数据目录的子目录里 → relPath 用 '/'
-  {
-    const inside = writeFile(path.join(libDir('fast-txt'), 'work', 'deep.md'), 'deep')
-    const { result } = await run(inside, {})
-    assert.strictEqual(result.relPath, 'work/deep.md')
-    ok('子目录文件 → 相对路径 work/deep.md')
-  }
-
-  // 9. 多候选 → 按选择走对应子程序的数据目录
+  // 6. 多候选 → 按选择走对应子程序
   {
     const manifests = [
       { id: 'fast-txt', name: 'FastTXT', fileTypes: ['.md'] },
       { id: 'note-alt', name: 'NoteAlt', fileTypes: ['.md'] }
     ]
     const src = writeFile(path.join(outside, 'pick.md'), 'pick')
-    const { result, dialog, launched } = await run(src, { choose: 'note-alt', import: 'copy' }, { manifests })
+    const { result, dialog, launched } = await run(src, { choose: 'note-alt' }, { manifests })
     assert.ok(result.ok, JSON.stringify(result))
     assert.strictEqual(result.pluginId, 'note-alt')
     assert.deepStrictEqual(dialog.log[0], ['choose', 'pick.md', ['fast-txt', 'note-alt']])
-    assert.strictEqual(fs.existsSync(path.join(libDir('note-alt'), 'pick.md')), true)
-    assert.deepStrictEqual(launched, [['note-alt', 'pick.md']])
-    ok('多候选 → 先问用哪个, 再进它自己的数据目录')
+    assert.deepStrictEqual(launched, [['note-alt', src]])
+    ok('多候选 → 先问用哪个, 再把绝对路径交给它')
   }
 
-  // 10. 多候选时取消
+  // 7. 多候选时取消
   {
     const manifests = [
       { id: 'fast-txt', name: 'FastTXT', fileTypes: ['.md'] },
@@ -273,58 +236,28 @@ const run = (filePath, script, overrides) => {
     ok('多候选时取消 → 什么都不做')
   }
 
-  // 11. 同名但内容不同 → 加 (2), 不覆盖
-  {
-    const libFile = writeFile(path.join(libDir('fast-txt'), 'dup.md'), 'old content')
-    const src = writeFile(path.join(outside, 'dup.md'), 'new content')
-    const { result } = await run(src, { import: 'copy' })
-    assert.strictEqual(result.relPath, 'dup (2).md')
-    assert.strictEqual(fs.readFileSync(libFile, 'utf8'), 'old content')
-    assert.strictEqual(fs.readFileSync(path.join(libDir('fast-txt'), 'dup (2).md'), 'utf8'), 'new content')
-    ok('重名不同内容 → 新建 "dup (2).md", 原文件不被覆盖')
-  }
-
-  // 12. 同名且内容相同 → 复用, 不复制不删源
-  {
-    const libFile = writeFile(path.join(libDir('fast-txt'), 'same.md'), 'identical')
-    const src = writeFile(path.join(outside, 'same.md'), 'identical')
-    const { result } = await run(src, { import: 'move' })
-    assert.strictEqual(result.relPath, 'same.md')
-    assert.strictEqual(fs.existsSync(src), true, '内容相同 → 不动原文件')
-    assert.strictEqual(fs.readFileSync(libFile, 'utf8'), 'identical')
-    const names = fs.readdirSync(libDir('fast-txt')).filter((n) => n.startsWith('same'))
-    assert.deepStrictEqual(names, ['same.md'])
-    ok('重复打开同一个文件 → 复用库里那份, 不产生副本')
-  }
-
-  // 13. 启动子程序失败
+  // 8. 启动子程序失败
   {
     const src = writeFile(path.join(outside, 'boom.md'), 'x')
-    const dialog = makeDialog({ import: 'copy' })
+    const dialog = makeDialog({})
     const { deps } = makeDeps(dialog, {
       launch: async () => { throw new Error('插件正在另一个窗口中运行') }
     })
     const result = await ow.handleOpenFile(src, deps)
     assert.strictEqual(result.reason, 'launch-failed')
-    assert.deepStrictEqual(dialog.log.map((r) => r[0]), ['import', 'launch-failed'])
-    ok('子程序启动失败 → 提示 launch-failed (文件已入库, 不算丢失)')
+    assert.deepStrictEqual(dialog.log.map((r) => r[0]), ['launch-failed'])
+    assert.strictEqual(fs.existsSync(src), true, '启动失败不影响原文件')
+    ok('子程序启动失败 → 提示 launch-failed, 原文件不受影响')
   }
 
-  // 14. importIntoLibrary 直接测: 非法文件名清洗
+  // 9. 已废弃的搬运 API 不再导出
   {
-    const dir = path.join(tmpRoot, 'sanitize')
-    const src = writeFile(path.join(outside, 'a:b*c?.md'), 'sanitize')
-    const res = ow.importIntoLibrary(src, dir, 'copy')
-    assert.ok(res.ok)
-    assert.strictEqual(res.relPath, 'a_b_c_.md')
-    ok('importIntoLibrary: 文件名里的保留字符被替换')
-  }
-
-  // 15. isInside 边界: 前缀相同的兄弟目录不算在内
-  {
-    assert.strictEqual(ow.isInside('/a/file', '/a/file/b.md'), true)
-    assert.strictEqual(ow.isInside('/a/file', '/a/file2/b.md'), false)
-    ok('isInside: /a/file2 不算在 /a/file 内')
+    for (const name of ['importIntoLibrary', 'isInside', 'toRelPath', 'freeDestPath', 'sameContent', 'safeFileName']) {
+      assert.strictEqual(ow[name], undefined, name + ' 应已移除')
+    }
+    assert.strictEqual(ow.MESSAGES.zh.importTitle, undefined)
+    assert.strictEqual(ow.MESSAGES.en.importTitle, undefined)
+    ok('决策77 的搬运 / 询问 API 与文案已彻底移除')
   }
 
   // ---------- D. 弹窗适配器 ----------
@@ -364,15 +297,6 @@ const run = (filePath, script, overrides) => {
     }), null)
     ok('choosePlugin: 点取消 → null')
 
-    fakeResponse = 0
-    assert.strictEqual(await adapter.askImportMode({ fileName: 'a.md', pluginName: 'FastTXT' }), 'move')
-    assert.deepStrictEqual(calls[calls.length - 1].opts.buttons, ['移动并打开', '仅复制并打开', '取消'])
-    fakeResponse = 1
-    assert.strictEqual(await adapter.askImportMode({ fileName: 'a.md', pluginName: 'FastTXT' }), 'copy')
-    fakeResponse = 2
-    assert.strictEqual(await adapter.askImportMode({ fileName: 'a.md', pluginName: 'FastTXT' }), null)
-    ok('askImportMode: 三个按钮映射到 move / copy / null')
-
     visible = false
     fakeResponse = 0
     await adapter.notifyUnsupported('.png', ['.txt', '.md'])
@@ -385,10 +309,13 @@ const run = (filePath, script, overrides) => {
       getParent: () => null,
       getLocale: () => 'en'
     })
-    fakeResponse = 2
-    await enAdapter.askImportMode({ fileName: 'a.md', pluginName: 'FastTXT' })
-    assert.deepStrictEqual(calls[calls.length - 1].opts.buttons, ['Move and open', 'Copy only and open', 'Cancel'])
+    await enAdapter.notifyMissing('/tmp/x.md')
+    assert.ok(calls[calls.length - 1].opts.message.startsWith('File not found'))
     ok('英文界面用英文文案')
+
+    assert.strictEqual(typeof adapter.askImportMode, 'undefined')
+    assert.strictEqual(typeof adapter.notifyImportFailed, 'undefined')
+    ok('适配器不再有 askImportMode / notifyImportFailed')
   }
 
   console.log(`\n全部通过: ${passed} 项`)

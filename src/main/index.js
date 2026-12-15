@@ -116,24 +116,38 @@ if (!gotTheLock) {
   })
 }
 
-// ========== 系统「打开方式」(决策77) ==========
-// 用户双击 / 右键「用 HundunDesktop 打开」某个文件时, 文件路径出现在启动参数里。
+// ========== 系统「打开方式」(决策77, 决策80 重构为文件模式) ==========
+// 用户在系统里双击 .txt / .md (默认应用是本程序) 时, 文件路径出现在启动参数里。
 // 三个入口:
 //   ① 冷启动 → process.argv (下面先抓一次, 等 whenReady 后处理)
 //   ② 已在运行再开一次 → second-instance 的 argv
 //   ③ macOS Finder → open-file 事件 (必须在 ready 之前注册)
-// 真正的决策 (用哪个子程序 / 要不要搬进数据目录) 在 open-with.js 里, 这里只负责
-// "拿到路径 → 排好队 → 交给服务", 失败一律静默退出, 不影响窗口正常启动。
+// 冷启动带文件 = **文件模式**: 不建母窗口, 只跑子程序, 文件原位读写,
+// 子程序关闭 → 进程退出 (见 quitIfFileMode)。已在运行时则交给现有会话打开。
 let openWithService = null
 let openWithReady = false
 let pendingOpenFiles = []
 let openWithChain = Promise.resolve()
+// 文件模式标记: 仅冷启动带文件时为 true, 不影响普通启动 / 镜像 / 二次启动聚焦逻辑
+let fileMode = false
 
 /** 冷启动参数里的文件 (开发态 argv[1] 是应用路径, 由 pickFileFromArgv 跳过) */
 const startupOpenFile = pickFileFromArgv(process.argv, { isPackaged: app.isPackaged })
 
 if (startupOpenFile) {
-  console.log(`[Main] launched with file: ${startupOpenFile}`)
+  fileMode = true
+  console.log(`[Main] launched with file: ${startupOpenFile} (file mode)`)
+}
+
+/**
+ * 文件模式收尾: 子程序关闭后结束整个进程, 不弹母程序。
+ * 普通模式下这里是空操作。
+ */
+function quitIfFileMode () {
+  if (!fileMode) return false
+  console.log('[Main] file mode finished, quitting')
+  app.quit()
+  return true
 }
 
 /**
@@ -155,7 +169,15 @@ function openFileFromSystem (filePath) {
     .then(() => openWithService.open(filePath))
     .then((result) => {
       console.log(`[Main] open-with done: ${JSON.stringify(result)}`)
+      // 文件模式下打开失败 (文件不存在 / 不支持 / 用户取消) 时没有母窗口兜底,
+      // 必须结束进程, 否则会留下一个无窗口的僵尸进程
+      if (!result.ok) quitIfFileMode()
       return result
+    })
+    .catch((error) => {
+      console.error('[Main] open-with failed:', error && error.message ? error.message : error)
+      quitIfFileMode()
+      return { ok: false, reason: 'error' }
     })
   return openWithChain
 }
@@ -325,10 +347,15 @@ app.whenReady().then(() => {
 
   disableWindowZoomShortcuts()
 
-  mainWindow = createWindow('main')
-  
+  if (!fileMode) {
+    mainWindow = createWindow('main')
+  }
+
   // 初始化插件管理器（使用主窗口引用；构造时注册主会话）
-  pluginManager = new PluginManager(mainWindow)
+  pluginManager = new PluginManager(null)
+  if (!fileMode && mainWindow && !mainWindow.isDestroyed()) {
+    pluginManager.setPrimarySession(pluginManager.addSession(mainWindow, 'main'))
+  }
 
   // 镜像窗口管理器 (创建/单例/升格/会话注销)
   mirrorManager = new MirrorManager({
@@ -367,15 +394,23 @@ app.whenReady().then(() => {
   // 注册音效设置 IPC (主进程镜像 + 跨窗口广播, 供插件直放音效读取)
   registerSoundSettingsIPC()
 
-  // 系统「打开方式」服务 (决策77): 清单来自实时扫描, 数据目录与子程序 fs API 同一个根
+  // 系统「打开方式」服务 (决策77 / 80): 清单来自实时扫描
   openWithService = createOpenWithService({
     getManifests: () => (pluginManager ? pluginManager.scanPlugins() : Promise.resolve([])),
     platform: process.platform,
-    libraryDirOf: (pluginId) => getFastTXTBasePath(pluginId),
-    launch: async (pluginId, relPath) => {
+    launch: async (pluginId, absolutePath) => {
       if (!pluginManager) throw new Error('插件管理器未就绪')
-      const session = pluginManager.sessions.get(mainWindow) || pluginManager.primarySession
-      const result = await pluginManager.launchPluginWithTransition(pluginId, { openRelPath: relPath }, session)
+      const session = (mainWindow && pluginManager.sessions.get(mainWindow)) || pluginManager.primarySession
+      if (!session) throw new Error('没有可用会话')
+      if (fileMode) {
+        // 文件模式: 直接创建子程序窗口 (无过渡动画 —— 没有母窗口可对齐, 也不需要蒙版)
+        const win = await pluginManager.startPlugin(pluginId, { openFilePath: absolutePath }, session)
+        if (!win) throw new Error('启动子程序失败')
+        win.show()
+        win.focus()
+        return
+      }
+      const result = await pluginManager.launchPluginWithTransition(pluginId, { openFilePath: absolutePath }, session)
       if (result && result.success === false) throw new Error(result.error || '启动子程序失败')
     },
     dialog: createDialogAdapter({
@@ -385,6 +420,15 @@ app.whenReady().then(() => {
     })
   })
   openWithReady = true
+
+  if (fileMode) {
+    // 文件模式: 不建母窗口, 只开子程序; 子程序关闭 (plugin-closed) → 进程退出
+    const session = pluginManager.addSession(null, 'file')
+    if (session) pluginManager.setPrimarySession(session)
+    pluginManager.on('plugin-closed', () => quitIfFileMode())
+    openFileFromSystem(startupOpenFile)
+    return
+  }
 
   // 冷启动带来的文件 + ready 前排队的事件, 按到达顺序依次处理
   const queuedOpenFiles = [
@@ -452,6 +496,13 @@ ipcMain.on('window-maximize', (event) => {
 ipcMain.on('window-close', (event) => {
   const w = mainWinOfSender(event.sender)
   if (w) w.close()
+})
+
+// 退出流程专用: CRT 关机动画播完后先隐藏窗口 (进程仍在, 退出音效继续播),
+// 等音效播完再由 window-close 真正销毁。普通界面没有这个入口。
+ipcMain.on('window-hide', (event) => {
+  const w = mainWinOfSender(event.sender)
+  if (w) w.hide()
 })
 
 ipcMain.on('window-pin', (event, pinned) => {

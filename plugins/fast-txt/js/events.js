@@ -83,7 +83,14 @@
     shredderZone.addEventListener('drop', handleShredderDrop);
 
     // Close buttons
-    closeBtn.addEventListener('click', returnToParent);
+    // 文件模式 (决策80): ✕ = 保存并结束进程; 普通模式照旧返回母程序
+    closeBtn.addEventListener('click', () => {
+      if (isHostFileMode()) {
+        exitExternalDoc();
+        return;
+      }
+      returnToParent();
+    });
     editorCloseBtn.addEventListener('click', closeEditor);
 
     // Editor textarea

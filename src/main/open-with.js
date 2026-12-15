@@ -1,26 +1,23 @@
 /**
- * HundunDesktop - 系统「打开方式」集成 (决策77)
+ * HundunDesktop - 系统「打开方式」集成 (决策77, 决策80 重构)
  *
- * 场景: 用户在系统「打开方式 / Open with」里选了 HundunDesktop, 或在文件管理器里
- *       把某个文件拖到 HundunDesktop 的启动图标上。此时进程参数里带着文件路径,
- *       我们要决定用哪个子程序打开它, 并把文件放进该子程序能读到的位置。
+ * 场景: 用户在系统里把 HundunDesktop 设为 .txt / .md 的默认应用, 或在「打开方式」
+ *       里选中它。此时启动参数里带着文件路径, 程序进入**文件模式**:
+ *   - 冷启动时不创建母程序窗口, 只运行能处理该文件的子程序
+ *   - 文件留在原位置, 不搬进数据目录, 不再询问「移动 / 复制」(决策77 的做法, 已废弃)
+ *   - 用户按 ✕ / Esc 退出时, 子程序把修改写回原文件, 然后整个进程退出
  *
- * 本模块只做决策与搬运, 不碰 BrowserWindow / IPC:
+ * 本模块只做决策, 不碰 BrowserWindow / IPC:
  *   - 依赖全部由 deps 注入 (弹窗、清单来源、启动动作), 因此可以纯 Node 单测
  *     (scripts/test-open-with.js 用假 dialog + 临时目录跑全部分支)
  *
- * 流程 (与产品定义一致):
+ * 流程:
  *   1. 参数 → 真实文件路径 (兼容 file:// URI, 因为 .desktop 的 Exec 用 %U)
  *   2. 按扩展名遍历子程序 manifest 的 fileTypes, 筛出候选
  *       0 个 → 提示不支持 (并列出当前能打开的类型)
  *       1 个 → 直接用, 跳过选择
  *       多个 → 弹窗让用户选
- *   3. 文件已在目标子程序的数据目录里 → 跳过询问, 直接用相对路径打开
- *      不在 → 询问「移动 / 仅复制 / 取消」, 搬进数据目录后再打开
- *
- * 为什么有「仅复制」: 子程序的 fs API 用 safeJoin 锁死在自己的数据目录里
- * (见 index.js 的 registerFastTXTIPC), 所以无法原地打开外部文件;
- * 用户拒绝移动原文件时, 复制一份进去是唯一还能"打开成功"的做法。
+ *   3. 把**绝对路径**交给子程序 (原位打开, 不搬文件)
  */
 
 const fs = require('fs')
@@ -45,13 +42,6 @@ const MESSAGES = {
       (types ? `\n\n现在能打开的类型：${types}` : ''),
     chooseTitle: (name) => `用哪个子程序打开「${name}」？`,
     chooseDetail: (count) => `有 ${count} 个子程序支持这种文件，选一个：`,
-    importTitle: (name) => `把「${name}」放进 HundunDesktop 的数据目录吗？`,
-    importDetail: (plugin) => `子程序只读写自己的数据目录，所以 ${plugin} 需要先拿到一份文件。\n\n` +
-      '移动：复制进数据目录后删除原文件（原位置不再保留）\n' +
-      '仅复制：原文件保留，另外放一份进数据目录（会变成两份）',
-    importMove: '移动并打开',
-    importCopy: '仅复制并打开',
-    importFailed: (err) => `导入文件失败：${err}`,
     launchFailed: (err) => `打开子程序失败：${err}`
   },
   en: {
@@ -63,13 +53,6 @@ const MESSAGES = {
       (types ? `\n\nSupported types: ${types}` : ''),
     chooseTitle: (name) => `Open "${name}" with which sub-program?`,
     chooseDetail: (count) => `${count} sub-programs can open this file. Pick one:`,
-    importTitle: (name) => `Put "${name}" into the HundunDesktop data folder?`,
-    importDetail: (plugin) => `Sub-programs only read and write their own data folder, so ${plugin} needs a copy first.\n\n` +
-      'Move: copy into the data folder, then delete the original\n' +
-      'Copy only: keep the original and place an extra copy in the data folder',
-    importMove: 'Move and open',
-    importCopy: 'Copy only and open',
-    importFailed: (err) => `Failed to import the file: ${err}`,
     launchFailed: (err) => `Failed to open the sub-program: ${err}`
   }
 }
@@ -195,91 +178,6 @@ function supportedExtList (manifests, platform) {
   return out
 }
 
-// ========== 数据目录搬运 ==========
-
-/** 文件名清洗: basename 已不含分隔符, 这里再挡 Windows 保留字符与控制字符 */
-function safeFileName (name) {
-  const base = String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim()
-  return base || 'imported'
-}
-
-/** target 是否落在 dir 内 (含 dir 自身) */
-function isInside (dir, target) {
-  const base = path.resolve(dir)
-  const abs = path.resolve(target)
-  return abs === base || abs.startsWith(base + path.sep)
-}
-
-/** 相对库路径统一用 '/' (与子程序数据目录里的 id 形态一致, Windows 也能读) */
-function toRelPath (dir, target) {
-  return path.relative(path.resolve(dir), path.resolve(target)).split(path.sep).join('/')
-}
-
-/** 重名时按 "名字 (2).md" 递增, 绝不覆盖已有文件 */
-function freeDestPath (dir, base) {
-  let candidate = base
-  let counter = 2
-  while (fs.existsSync(path.join(dir, candidate)) && counter < 10000) {
-    const ext = path.extname(base)
-    const stem = ext ? base.slice(0, -ext.length) : base
-    candidate = `${stem} (${counter})${ext}`
-    counter++
-  }
-  return path.join(dir, candidate)
-}
-
-/** 两份文件内容是否相同 (大文件退化为 大小 + mtime) */
-function sameContent (a, b) {
-  try {
-    const sa = fs.statSync(a)
-    const sb = fs.statSync(b)
-    if (!sa.isFile() || !sb.isFile()) return false
-    if (sa.size !== sb.size) return false
-    if (sa.size > SAME_CONTENT_LIMIT) return Math.abs(sa.mtimeMs - sb.mtimeMs) < 1000
-    return fs.readFileSync(a).equals(fs.readFileSync(b))
-  } catch (_) {
-    return false
-  }
-}
-
-/**
- * 把外部文件放进子程序数据目录。
- *
- * - 目标已有同名且内容相同 → 直接复用, 不复制也不再删源 (重复「打开方式」不会滚出一堆副本)
- * - 同名但内容不同 → 用 "名字 (2).md" 新建一份
- * - mode='move' → 复制成功后删源; 删源失败**不算**失败 (文件已经可用)
- *
- * @returns {{ok: true, relPath: string, reused: boolean, moved: boolean}|{ok: false, error: string}}
- */
-function importIntoLibrary (srcPath, destDir, mode) {
-  try {
-    fs.mkdirSync(destDir, { recursive: true })
-    const base = safeFileName(path.basename(srcPath))
-    const existing = path.join(destDir, base)
-
-    if (fs.existsSync(existing) && sameContent(srcPath, existing)) {
-      return { ok: true, relPath: toRelPath(destDir, existing), reused: true, moved: false }
-    }
-
-    const dest = fs.existsSync(existing) ? freeDestPath(destDir, base) : existing
-    fs.copyFileSync(srcPath, dest)
-
-    let moved = false
-    if (mode === 'move') {
-      try {
-        fs.unlinkSync(srcPath)
-        moved = true
-      } catch (error) {
-        // 复制已经成功, 文件在库里可用; 删不掉源文件只影响"原位置是否还在"
-        console.warn('[OpenWith] 源文件删除失败 (已复制成功):', error.message)
-      }
-    }
-    return { ok: true, relPath: toRelPath(destDir, dest), reused: false, moved }
-  } catch (error) {
-    return { ok: false, error: error.message || String(error) }
-  }
-}
-
 // ========== 弹窗适配器 (Electron dialog 由外部注入) ==========
 
 /**
@@ -336,31 +234,6 @@ function createDialogAdapter (options = {}) {
       if (index < 0 || index >= list.length) return null
       return list[index].id
     },
-    /**
-     * 文件不在数据目录时问「移动 / 仅复制 / 取消」
-     * @returns {Promise<'move'|'copy'|null>}
-     */
-    async askImportMode ({ fileName, pluginName }) {
-      const m = messages()
-      const buttons = [m.importMove, m.importCopy, m.cancel]
-      const cancelId = 2
-      const result = await show({
-        type: 'question',
-        buttons,
-        defaultId: 0,
-        cancelId,
-        noLink: true,
-        message: m.importTitle(fileName),
-        detail: m.importDetail(pluginName)
-      })
-      const index = result && Number.isInteger(result.response) ? result.response : cancelId
-      if (index === 0) return 'move'
-      if (index === 1) return 'copy'
-      return null
-    },
-    async notifyImportFailed (error) {
-      await show({ type: 'error', buttons: [messages().ok], defaultId: 0, noLink: true, message: messages().importFailed(error) })
-    },
     async notifyLaunchFailed (error) {
       await show({ type: 'error', buttons: [messages().ok], defaultId: 0, noLink: true, message: messages().launchFailed(error) })
     }
@@ -375,11 +248,10 @@ function createDialogAdapter (options = {}) {
  * @param {string} rawPath 启动参数里的文件 (绝对路径或 file:// URI)
  * @param {Object} deps
  * @param {() => Promise<Array>} deps.getManifests   全部子程序 manifest 清单
- * @param {(pluginId: string) => string} deps.libraryDirOf 该子程序的数据目录 (不存在则创建)
- * @param {(pluginId: string, relPath: string) => Promise<void>} deps.launch 打开子程序并带上文件; 失败请 throw
+ * @param {(pluginId: string, absolutePath: string) => Promise<void>} deps.launch 打开子程序并带上文件; 失败请 throw
  * @param {Object} deps.dialog  createDialogAdapter() 的产物 (或测试替身)
  * @param {string} [deps.platform] 默认 process.platform
- * @returns {Promise<{ok: boolean, reason?: string, pluginId?: string, relPath?: string, ext?: string}>}
+ * @returns {Promise<{ok: boolean, reason?: string, pluginId?: string, filePath?: string, ext?: string}>}
  */
 async function handleOpenFile (rawPath, deps = {}) {
   const { dialog } = deps
@@ -424,31 +296,14 @@ async function handleOpenFile (rawPath, deps = {}) {
     if (!chosen) return { ok: false, reason: 'cancelled' }
   }
 
-  const libraryDir = deps.libraryDirOf(chosen.id)
-  let relPath = null
-
-  if (isInside(libraryDir, target)) {
-    // 已经在自己的数据目录里 → 不问, 直接开
-    relPath = toRelPath(libraryDir, target)
-  } else {
-    const mode = await dialog.askImportMode({ fileName, pluginName: chosen.name || chosen.id })
-    if (!mode) return { ok: false, reason: 'cancelled' }
-    const imported = importIntoLibrary(target, libraryDir, mode)
-    if (!imported.ok) {
-      await dialog.notifyImportFailed(imported.error)
-      return { ok: false, reason: 'import-failed' }
-    }
-    relPath = imported.relPath
-  }
-
   try {
-    await deps.launch(chosen.id, relPath)
+    await deps.launch(chosen.id, target)
   } catch (error) {
     await dialog.notifyLaunchFailed(error && error.message ? error.message : String(error))
     return { ok: false, reason: 'launch-failed' }
   }
 
-  return { ok: true, pluginId: chosen.id, relPath }
+  return { ok: true, pluginId: chosen.id, filePath: target }
 }
 
 /** 生产环境用: 把 deps 固化成 {open} 服务 */
@@ -468,12 +323,6 @@ module.exports = {
   pluginSupportsExt,
   pickCandidates,
   supportedExtList,
-  safeFileName,
-  isInside,
-  toRelPath,
-  freeDestPath,
-  sameContent,
-  importIntoLibrary,
   createDialogAdapter,
   handleOpenFile,
   createOpenWithService

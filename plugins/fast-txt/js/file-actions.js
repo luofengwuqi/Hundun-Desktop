@@ -527,7 +527,47 @@
       if (typeof refreshMdAfterExternalChange === 'function') refreshMdAfterExternalChange();
     };
 
+    /**
+     * 打开外部文档 (决策80): 宿主通过系统「打开方式」交来的文件, 原位读写。
+     * 与 openFile 共用编辑器初始化流程, 但不进 files[]、不写书签 / 排序文件。
+     */
+    const openExternalDocument = async (absolutePath, content) => {
+      const doc = createExternalDoc(absolutePath, content);
+
+      undoStack = [doc.content];
+      redoStack = [];
+      bookmarks = {};
+
+      playSound('OK');
+      editingFile = doc;
+      currentView = 'editor';
+      editorTitle.textContent = doc.name;
+      editorIcon.textContent = doc.name.endsWith('.md') ? '📝' : '📄';
+      findBarVisible = false;
+      findBar.style.display = 'none';
+      findMatches = [];
+      findCurrentIdx = -1;
+      if (typeof initMdForCurrentFile === 'function') initMdForCurrentFile();
+      updateUI();
+      editorTextarea.value = doc.content;
+      editorContent = doc.content;
+      renderEditorStatus();
+      lineNumbers.innerHTML = '';
+      delete lineNumbers.dataset.lh;
+      renderLineNumbers();
+      setTimeout(() => {
+        if (typeof isMdBrowse === 'function' && isMdBrowse()) return;
+        editorTextarea.focus();
+      }, 0);
+    };
+
     const closeEditor = async () => {
+      // 外部文档 (决策80): Esc / 关闭按钮 = 保存并退出文件模式, 不回文件列表
+      if (isExternalDoc(editingFile)) {
+        if (findBarVisible) closeFindBar();
+        await exitExternalDoc();
+        return;
+      }
       // Close find bar if open
       if (findBarVisible) {
         closeFindBar();

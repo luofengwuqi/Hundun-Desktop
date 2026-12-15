@@ -10,7 +10,7 @@
  * 6. 过渡动画协调（跨窗口切换）
  */
 
-const { BrowserWindow, ipcMain } = require('electron')
+const { BrowserWindow, ipcMain, screen } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { getDatabase } = require('./database')
@@ -68,6 +68,9 @@ class PluginManager {
     // 「看起来没人用」的空档, 于是两个会话能各自开出一份同一个插件的窗口
     this.parkedPlugins = new Set() // Set<pluginId>
 
+    // 外部文件授权 (决策80): 插件窗口 → 该窗口被允许原位读写的文件绝对路径
+    this.openFileAuth = new Map() // BrowserWindow -> Set<absolutePath>
+
     // 默认会话 = 主会话 (兼容 test-window-lifecycle 等直接 new PluginManager(mainWin) 的用法)
     if (mainWindow && !mainWindow.isDestroyed()) {
       this.setPrimarySession(this.addSession(mainWindow, 'main'))
@@ -104,16 +107,20 @@ class PluginManager {
    * @returns {Object|null} 会话对象
    */
   addSession(mainWin, label = 'main') {
-    if (!mainWin || mainWin.isDestroyed()) return null
-    const existing = this.sessions.get(mainWin)
+    // mainWin 为 null: 文件模式的会话 (决策80) —— 没有母窗口, 只承载一个子程序;
+    // 用 label 作为 Map 键, 保证 sessions 迭代 / 广播时与普通会话同构 (各处已对 main 空值保护)
+    const key = mainWin || { fileModeSession: label }
+    if (mainWin && mainWin.isDestroyed()) return null
+    const existing = this.sessions.get(key)
     if (existing) return existing
 
-    const session = { label, main: mainWin, activePluginId: null, pinnedMain: false }
-    this.sessions.set(mainWin, session)
+    const session = { label, main: mainWin || null, activePluginId: null, pinnedMain: false }
+    this.sessions.set(key, session)
 
     // ========== 会话内母子可见性互斥 (2026-10-03, 2026-10-14 会话化) ==========
     // 任何路径把该会话母窗口 show() 出来时, 只要该会话有可见插件窗口, 立即重新隐藏 ——
     // 跨会话不受影响 (镜像窗口/其子程序可与本会话同屏并行)
+    if (!mainWin) return session
     mainWin.on('show', () => {
       if (this.hasVisiblePluginWindow(session)) {
         console.log(`[PluginManager] Main window show() blocked (${label}): session plugin visible, re-hiding`)
@@ -343,6 +350,49 @@ class PluginManager {
       return false
     })
 
+    // ========== 外部文件原位读写 (决策80: 文件模式) ==========
+    // 只允许访问宿主通过「打开方式」交给**本窗口**的路径; 插件不能借这条通道读写任意文件。
+    const authorizedOpenFile = (event) => {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const set = win && !win.isDestroyed() ? this.openFileAuth.get(win) : null
+      return set && set.size ? [...set] : []
+    }
+    const isAuthorizedOpenFile = (event, filePath) => {
+      if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return false
+      return authorizedOpenFile(event).some((p) => path.resolve(p) === path.resolve(filePath))
+    }
+
+    ipcMain.handle('plugin:openFile.read', async (event, filePath) => {
+      if (!isAuthorizedOpenFile(event, filePath)) return null
+      try {
+        return await fs.promises.readFile(filePath, 'utf-8')
+      } catch (error) {
+        console.warn('[PluginManager] openFile.read failed:', error.message)
+        return null
+      }
+    })
+
+    ipcMain.handle('plugin:openFile.write', async (event, filePath, content) => {
+      if (!isAuthorizedOpenFile(event, filePath)) return false
+      if (typeof content !== 'string') return false
+      try {
+        const tmp = filePath + '.hundun-tmp'
+        await fs.promises.writeFile(tmp, content, 'utf-8')
+        await fs.promises.rename(tmp, filePath)
+        return true
+      } catch (error) {
+        console.warn('[PluginManager] openFile.write failed:', error.message)
+        return false
+      }
+    })
+
+    ipcMain.handle('plugin:openFile.exit', async (event) => {
+      const pluginId = this._getWindowPluginId(event.sender)
+      if (!pluginId) return false
+      await this.closePlugin(pluginId)
+      return true
+    })
+
     // 插件 -> 主进程：播放音效 (转发给归属会话的母窗口)
     ipcMain.handle('plugin:playSound', (event, soundName) => {
       const session = this.sessionForSender(event.sender) || this.primarySession
@@ -380,19 +430,37 @@ class PluginManager {
   }
 
   /**
+   * 登记一个窗口可原位读写的外部文件 (决策80)
+   * @param {BrowserWindow} win
+   * @param {string} filePath
+   */
+  authorizeOpenFile(win, filePath) {
+    if (!win || win.isDestroyed() || typeof filePath !== 'string' || !filePath) return
+    let set = this.openFileAuth.get(win)
+    if (!set) {
+      set = new Set()
+      this.openFileAuth.set(win, set)
+      win.once('closed', () => this.openFileAuth.delete(win))
+    }
+    set.add(path.resolve(filePath))
+  }
+
+  /**
    * 把「要打开的文件」推给已经在运行的插件窗口 (决策77)
    *
    * 新建窗口走启动参数, 复用窗口只能走事件 —— 两条路都指向
    * plugin-preload 的 window.hundun.openFile, 插件侧只需处理一次。
+   * 同时把该路径登记到窗口的授权列表 (openFile:read/write 只允许访问这里登记过的路径)。
    * @param {BrowserWindow} win
-   * @param {string} relPath 相对插件数据目录的路径 ('/' 分隔)
+   * @param {string} filePath 待打开文件的绝对路径
    */
-  _sendOpenFile(win, relPath) {
-    if (!win || win.isDestroyed() || !relPath) return
+  _sendOpenFile(win, filePath) {
+    if (!win || win.isDestroyed() || !filePath) return
+    this.authorizeOpenFile(win, filePath)
     const send = () => {
       if (win.isDestroyed()) return
       try {
-        win.webContents.send('plugin:open-file', { relPath })
+        win.webContents.send('plugin:open-file', { filePath })
       } catch (error) {
         console.warn('[PluginManager] send plugin:open-file failed:', error.message)
       }
@@ -519,10 +587,10 @@ class PluginManager {
    */
   async startPlugin(pluginId, options = {}, session = null) {
     const targetSession = session || this.primarySession
-    // 决策77: 系统「打开方式」带来的文件 (相对插件数据目录)。
+    // 决策77/80: 系统「打开方式」带来的文件 (绝对路径, 原位打开)。
     // 新建窗口 → 走 additionalArguments (插件在自己的 init 里同步读到, 不存在事件时序竞争);
     // 复用已在运行的窗口 → 走 'plugin:open-file' 事件 (它早就过了启动期)。
-    const openRelPath = options && typeof options.openRelPath === 'string' ? options.openRelPath : ''
+    const openFilePath = options && typeof options.openFilePath === 'string' ? options.openFilePath : ''
 
     // ========== 镜像互斥归属校验 (决策45 / 65) ==========
     // 该插件已被其他会话「真正占用」(可见或最小化) → 拒绝启动, 错误回到渲染进程弹提示
@@ -575,9 +643,9 @@ class PluginManager {
       existingWindow.focus()
       // 从隐藏/最小化恢复 → 重新算作占用, 同步给其他母窗口 (决策65)
       this._broadcastPluginState()
-      // 决策77: 复用已有窗口时, 只能靠事件把要打开的文件送进去
-      if (openRelPath) {
-        this._sendOpenFile(existingWindow, openRelPath)
+      // 决策77/80: 复用已有窗口时, 只能靠事件把要打开的文件送进去
+      if (openFilePath) {
+        this._sendOpenFile(existingWindow, openFilePath)
       }
       return existingWindow
     }
@@ -586,8 +654,8 @@ class PluginManager {
     if (plugin.state === PluginState.SUSPENDED && this.windows.has(pluginId)) {
       this.resumePlugin(pluginId)
       const suspendedWindow = this.windows.get(pluginId)
-      if (openRelPath && suspendedWindow) {
-        this._sendOpenFile(suspendedWindow, openRelPath)
+      if (openFilePath && suspendedWindow) {
+        this._sendOpenFile(suspendedWindow, openFilePath)
       }
       return suspendedWindow
     }
@@ -597,16 +665,23 @@ class PluginManager {
       const windowConfig = {
         ...this.defaultWindowConfig,
         width: plugin.manifest.windowSize?.width || this.defaultWindowConfig.width,
-        height: plugin.manifest.windowSize?.height || this.defaultWindowConfig.height
+        height: plugin.manifest.windowSize?.height || this.defaultWindowConfig.height,
+        // 页面首帧渲染前 Electron 默认底色是白色 → 闪白 (决策80 补充)。
+        // CRT 开机动画期间页面被压成一条亮线, 窗口其余部分会露出这个底色 ——
+        // 必须是**纯黑**而不是深灰: 深灰 (#141414) 在屏幕上是一大块灰, 像子程序先「灰屏」
+        // 再开机; 纯黑 + 中央亮线才是「屏幕刚点亮」的观感, 与母程序关机时的黑一致。
+        // 不用透明窗口: Electron 的 transparent 窗口在部分平台不可调整大小且有性能损耗。
+        backgroundColor: plugin.manifest.windowBackgroundColor || '#000000'
       }
 
-      // 决策77: 待打开文件以启动参数注入 (plugin-preload 解析成 window.hundun.openFile)
-      if (openRelPath) {
+      // 决策77/80: 待打开文件 (绝对路径) 以启动参数注入 (plugin-preload 解析成 window.hundun.openFile)
+      if (openFilePath) {
         windowConfig.webPreferences = {
           ...windowConfig.webPreferences,
-          additionalArguments: [OPEN_FILE_ARG_PREFIX + encodeURIComponent(openRelPath)]
+          additionalArguments: [OPEN_FILE_ARG_PREFIX + encodeURIComponent(openFilePath)]
         }
       }
+      this._pendingOpenFileAuth = openFilePath || null
 
       console.log(`[PluginManager] Creating window for ${pluginId}:`, {
         width: windowConfig.width,
@@ -710,6 +785,10 @@ class PluginManager {
 
       // 注入插件预加载脚本
       pluginWindow.webContents.on('did-finish-load', () => {
+        // 决策80 补充: 显式记录「页面已加载」。
+        // webContents.isLoading() 在 did-finish-load 之后还会滞后数百毫秒才变 false,
+        // 若淡入逻辑用 isLoading() 判断「是否需要等事件」, 就会等一个早已触发的事件 → 窗口永不显示。
+        pluginWindow.__hundunPageLoaded = true
         console.log(`[PluginManager] Plugin page loaded: ${pluginId}`)
         // 页面缩放归零兜底: 防运行时其它途径改过 zoom (持久化脏值已在启动早期清除)
         resetWebContentsZoom(pluginWindow.webContents)
@@ -718,6 +797,68 @@ class PluginManager {
         // 一圈与本界面毫无关系的黄/橙色框；内置插件各自 base.css 里也有同款规则，
         // 这里是为了兜住用户自己安装的第三方插件（.zip）。
         pluginWindow.webContents.insertCSS(':focus, :focus-visible { outline: none; }')
+        // 决策80 补充: 子程序退场「CRT 关机」过渡 (宿主注入, 插件无需实现)。
+        // 收到 plugin:transition-enter 时把页面垂直收束成一条亮线再淡出 ——
+        // 用户的注意力被关机动画牵引, 母程序在原位置出现时的位置跳变就不明显了
+        // (Wayland 下 Electron 无法移动已显示的顶层窗口, 位置跳变只能靠视觉衔接掩盖)。
+        pluginWindow.webContents.insertCSS(`
+          /* 开机前的压扁态: 页面根元素被压成一条亮线时, html/body 的背景必须透明,
+             否则窗口露出的是插件自己的深灰底 (#141414), 用户看到的就是「一大块灰」。
+             窗口的 BrowserWindow backgroundColor 是纯黑, 透明后露出的就是黑 + 中央亮线。 */
+          html.hundun-crt-squashed, html.hundun-crt-squashed body {
+            background: transparent !important;
+          }
+          html.hundun-crt-squashed body {
+            overflow: hidden !important;
+          }
+          .hundun-crt-off { animation: hundun-crt-off 200ms cubic-bezier(0.4, 0, 0.2, 1) forwards !important; }
+          @keyframes hundun-crt-off {
+            0%   { transform: scaleY(1); filter: brightness(1); opacity: 1; }
+            60%  { transform: scaleY(0.02); filter: brightness(3); opacity: 1; }
+            100% { transform: scaleY(0.004); filter: brightness(6); opacity: 0; }
+          }
+          /* 进入时的 CRT 开机 (与退出对称): 页面从一条亮线纵向展开 */
+          .hundun-crt-on { animation: hundun-crt-on 260ms cubic-bezier(0.2, 0, 0.4, 1) forwards !important; }
+          @keyframes hundun-crt-on {
+            0%   { transform: scaleY(0.006) scaleX(0.4); filter: brightness(5) saturate(0.4); }
+            45%  { transform: scaleY(0.03) scaleX(1); filter: brightness(2.4) saturate(0.8); }
+            100% { transform: scaleY(1) scaleX(1); filter: brightness(1) saturate(1); }
+          }
+        `)
+        pluginWindow.webContents.executeJavaScript(`
+          if (!window.__hundunCrtOffBound) {
+            window.__hundunCrtOffBound = true
+            try {
+              require('electron').ipcRenderer.on('plugin:transition-enter', () => {
+                document.documentElement.classList.add('hundun-crt-squashed')
+                const el = window.__hundunCrtRoot()
+                if (el) el.classList.add('hundun-crt-off')
+              })
+            } catch (_) {}
+          }
+          // 插件根元素 (逐个尝试: querySelector 的选择器列表按文档顺序返回, body 会排在最前)
+          window.__hundunCrtRoot = function () {
+            const sels = ['.fasttxt-app', '.task-app', '.music-app', '.app']
+            for (const s of sels) { const el = document.querySelector(s); if (el) return el }
+            return document.body
+          }
+          // 宿主在淡入时调用: 播放 CRT 开机 (与退出关机对称)
+          window.__hundunCrtOn = function () {
+            const el = window.__hundunCrtRoot()
+            if (!el) return
+            el.style.transform = ''
+            el.style.filter = ''
+            el.classList.remove('hundun-crt-on')
+            void el.offsetWidth
+            el.classList.add('hundun-crt-on')
+            setTimeout(function () {
+              document.documentElement.classList.remove('hundun-crt-squashed')
+            }, 280)
+          }
+          // 表达式末尾必须是可序列化值: 赋值表达式返回函数, Electron 克隆函数会报
+          // "An object could not be cloned" (这就是之前进入子程序报错的来源)
+          0
+        `)
         // 注入插件 ID 到窗口
         // 安全 (V4): JSON.stringify 序列化注入，杜绝 pluginId 拼接造成的 JS 源码注入
         pluginWindow.webContents.executeJavaScript(`
@@ -730,6 +871,11 @@ class PluginManager {
       // 存储窗口引用与归属会话
       this.windows.set(pluginId, pluginWindow)
       this.pluginOwner.set(pluginId, targetSession)
+      // 新建窗口带的文件在 preload 解析启动参数时就已可用, 这里补登记授权 (IPC 校验用)
+      if (this._pendingOpenFileAuth) {
+        this.authorizeOpenFile(pluginWindow, this._pendingOpenFileAuth)
+        this._pendingOpenFileAuth = null
+      }
       
       // 更新插件状态
       plugin.state = PluginState.RUNNING
@@ -781,6 +927,11 @@ class PluginManager {
     const childSize = manifest?.windowSize || { width: 400, height: 400 }
     
     // 启动插件窗口 (含镜像互斥归属校验, 决策45)
+    // reuseWindow=true 表示窗口本来就存在且可见 (用户从插槽「继续使用」/ 二次进入):
+    // 这种情况**不能再做淡入** —— 把一个已可见的窗口 setOpacity(0) 会让用户看到黑屏
+    // (Wayland 下透明窗口呈黑色), 这是「从插槽进入后子程序黑屏」的根因。
+    const reuseWindow = !!(this.windows.get(pluginId) && !this.windows.get(pluginId).isDestroyed() &&
+      this.windows.get(pluginId).isVisible() && !this.windows.get(pluginId).isMinimized())
     let pluginWindow
     try {
       pluginWindow = await this.startPlugin(pluginId, options, targetSession)
@@ -790,21 +941,22 @@ class PluginManager {
     }
     
     // 获取本会话母程序位置，对齐插件窗口
+    let targetBounds = null
     if (targetSession && targetSession.main && !targetSession.main.isDestroyed()) {
       const [mainX, mainY] = targetSession.main.getPosition()
       const [mainW, mainH] = targetSession.main.getSize()
-      
       const pluginW = childSize.width + 20
       const pluginH = childSize.height + 20
       const pluginX = mainX + (mainW - pluginW) / 2
       const pluginY = mainY + (mainH - pluginH) / 2
-      
-      pluginWindow.setBounds({
+      targetBounds = {
         x: Math.round(pluginX),
         y: Math.round(pluginY),
         width: pluginW,
         height: pluginH
-      })
+      }
+      // 不在隐藏状态下 setBounds: Wayland 下会被 clamp 到 minWidth/minHeight 且不可逆。
+      // 实际定位/定尺寸放在 _fadeInPluginWindow 的 show() 之后。
     }
     
     // 互斥(会话内): 先隐藏本会话其他可见插件, 再隐藏本会话母程序, 最后显示新插件
@@ -814,8 +966,17 @@ class PluginManager {
     this._hideMainForPlugin(targetSession)
     // 重新出场: 解除停放, 重新算作占用 (决策65)
     this.parkedPlugins.delete(pluginId)
-    console.log(`[PluginManager] Showing plugin window: ${pluginId}`)
-    pluginWindow.show()
+    console.log(`[PluginManager] Showing plugin window: ${pluginId}${reuseWindow ? ' (reuse, no fade)' : ''}`)
+    if (reuseWindow) {
+      // 复用已可见的窗口: 直接 show/focus, 不碰 opacity
+      if (targetBounds && !pluginWindow.isDestroyed()) pluginWindow.setBounds(targetBounds)
+      pluginWindow.show()
+    } else {
+      // 过渡 (决策80): 母程序的蒙版此刻已经盖住了它自己; 子窗口先全透明 show, 再淡入 ——
+      // 两个窗口的交接发生在蒙版之下, 用户看不到硬切。
+      // 非透明窗口 (macOS 等 setOpacity 不生效的平台) 退化为直接显示, 不影响功能。
+      await this._fadeInPluginWindow(pluginWindow, targetBounds)
+    }
     pluginWindow.focus()
     
     if (targetSession) targetSession.activePluginId = pluginId
@@ -852,12 +1013,22 @@ class PluginManager {
       return
     }
     
-    // 通知插件开始退出过渡
+    // 通知插件开始退出过渡 (Music 等插件用它停播 / 收尾, 不依赖它做视觉)
     pluginWindow.webContents.send('plugin:transition-enter')
-    
-    // 等待插件蒙版覆盖 (900ms)
-    await this._sleep(900)
-    
+
+    // 过渡 (决策80): 子窗口 180ms 淡出, 母窗口在其消失的同一刻出现并滑开蒙版 ——
+    // 整个返回 ~480ms (原先 900+900 的黑屏等待, 体感拖沓)。
+    //
+    // 母窗口跟随子窗口位置 (决策80 补充): 子程序可以被用户拖到屏幕任意位置, 而母窗口
+    // 一直停在原处 —— 返回时用户看到的是「子程序消失, 屏幕中间弹出母程序」, 像先最小化
+    // 再重开。所以在淡出**开始前** (母窗口此刻隐藏, 移动不可见) 把母窗口挪到子窗口所在处,
+    // 淡出结束 show() 时母程序就在用户眼前「原地开机」。
+    // 返回位置 (决策80 补充): Wayland 下对「hide 之后再 show」的母窗口 setBounds 无效
+    // (合成器会重新放置), 所以反过来 —— 让**子窗口**(可见, setBounds 有效)在淡出的同时
+    // 滑回母窗口所在位置, 再 show 母窗口。观感 = 子程序收回到母程序位置并「开机」。
+    const mainCenter = this._mainCenterBounds(sessionMain, pluginWindow)
+    await this._fadeOutPluginWindow(pluginWindow, mainCenter)
+
     // 隐藏插件，显示本会话母程序
     // 互斥(会话内): 隐藏**本会话所有**插件窗口 (历史 Bug: 只隐藏活动插件, 其他插件窗口仍可见 → 母子同屏)
     // 跨会话不受影响 — 镜像会话的窗口原样保留
@@ -873,20 +1044,241 @@ class PluginManager {
         sessionMain.setAlwaysOnTop(true, 'screen-saver')
       }
       sessionMain.focus()
-      
-      // 通知本会话母程序播放退出动画
+
+      // 通知本会话母程序播放「开机」动画 (蒙版向上滑出)
       sessionMain.webContents.send('transition:exit')
     }
     // 子程序已离开屏幕 → 对镜像窗口而言该应用不再"在别处运行" (决策65)
     this._broadcastPluginState()
-    
-    // 等待母程序蒙版退出 (900ms)
-    await this._sleep(900)
-    
+
+    // 母程序蒙版退出动画 (渲染层 300ms) 结束后收尾
+    await this._sleep(300)
+
     // 通知本会话母程序过渡完成
     if (sessionMain) {
       sessionMain.webContents.send('transition:done')
     }
+  }
+
+  /**
+   * 子窗口淡出时应滑到的位置: 以母窗口中心为中心 (尺寸保持子窗口自己的)
+   * 返回 null 表示不需要移动 (母窗口不可用 / 已经对齐)
+   * @param {BrowserWindow|null} mainWin
+   * @param {BrowserWindow|null} pluginWin
+   * @returns {{x:number,y:number}|null}
+   */
+  _mainCenterBounds (mainWin, pluginWin) {
+    if (!mainWin || mainWin.isDestroyed() || !pluginWin || pluginWin.isDestroyed()) return null
+    try {
+      const mb = mainWin.getBounds()
+      const pb = pluginWin.isMaximized() ? pluginWin.getNormalBounds() : pluginWin.getBounds()
+      const x = Math.round(mb.x + (mb.width - pb.width) / 2)
+      const y = Math.round(mb.y + (mb.height - pb.height) / 2)
+      // 已经对齐 (容差 2px) → 不移动
+      if (Math.abs(x - pb.x) <= 2 && Math.abs(y - pb.y) <= 2) return null
+      return { x, y }
+    } catch (error) {
+      console.warn('[PluginManager] compute main center failed:', error.message)
+      return null
+    }
+  }
+
+  /**
+   * 子窗口淡入 (决策80): 页面加载完 → 根元素压扁成亮线 → show → CRT 开机展开。
+   * 失败 (页面加载失败 / 超时 / 窗口已销毁) 则直接显示, 不影响功能。
+   * 返回的 Promise 在窗口 show() 之后 resolve (调用方依赖「返回即可见」的语义)。
+   * @param {BrowserWindow} win
+   * @returns {Promise<void>}
+   */
+  /**
+   * 开机前把页面压成一条亮线的脚本 (宿主注入, 插件零改动)。
+   * 同时把 html/body 背景透明化: 插件 body 自带深灰底 (#141414), 若不透明化,
+   * 窗口 show 时露出的就是整块灰 —— 这正是「母程序关机后先看到一大块灰」的根因。
+   * 选择器逐个尝试: querySelector 的选择器列表按文档顺序返回, body 会排在插件根元素之前。
+   */
+  _crtSquashJs () {
+    return `
+      (function () {
+        document.documentElement.classList.add('hundun-crt-squashed')
+        var el = null
+        var sels = ['.fasttxt-app', '.task-app', '.music-app', '.app']
+        for (var i = 0; i < sels.length; i++) {
+          el = document.querySelector(sels[i])
+          if (el) break
+        }
+        if (!el) el = document.body
+        if (el) { el.style.transformOrigin = 'center center'; el.style.transform = 'scaleY(0.006) scaleX(0.4)'; el.style.filter = 'brightness(5) saturate(0.4)' }
+        return 0
+      })()
+    `
+  }
+
+  /**
+   * CRT 开机展开脚本: 清掉内联压扁样式 → 播放 .hundun-crt-on (260ms) → 动画结束后
+   * 再恢复 html/body 的插件背景 (展开过程中背景必须保持透明, 否则下半段又露灰)。
+   */
+  _crtExpandJs () {
+    return `
+      (function () {
+        var el = null
+        var sels = ['.fasttxt-app', '.task-app', '.music-app', '.app']
+        for (var i = 0; i < sels.length; i++) {
+          el = document.querySelector(sels[i])
+          if (el) break
+        }
+        if (!el) el = document.body
+        if (!el) return 0
+        el.style.transform = ''
+        el.style.filter = ''
+        el.classList.remove('hundun-crt-on')
+        void el.offsetWidth
+        el.classList.add('hundun-crt-on')
+        setTimeout(function () {
+          document.documentElement.classList.remove('hundun-crt-squashed')
+        }, 280)
+        return 0
+      })()
+    `
+  }
+
+  /**
+   * 子窗口淡入 (决策80): 页面加载完 → 根元素压扁成亮线 → show → CRT 开机展开。
+   * 失败 (页面加载失败 / 超时 / 窗口已销毁) 则走同样的压扁路径兜底, 绝不直接 show 整块底色。
+   * 返回的 Promise 在窗口 show() 之后 resolve (调用方依赖「返回即可见」的语义)。
+   * @param {BrowserWindow} win
+   * @returns {Promise<void>}
+   */
+  _fadeInPluginWindow (win, boundsAfterShow = null) {
+    if (!win || win.isDestroyed()) return Promise.resolve()
+    return new Promise((resolve) => {
+      try {
+        win.setOpacity(0)
+        let settled = false
+        let fallbackTimer = null
+        let onLoad = null
+        let onFail = null
+        let onClosed = null
+        const cleanup = () => {
+          if (fallbackTimer) clearTimeout(fallbackTimer)
+          try {
+            if (onLoad && win.webContents) win.webContents.removeListener('did-finish-load', onLoad)
+            if (onFail && win.webContents) win.webContents.removeListener('did-fail-load', onFail)
+            if (onClosed) win.removeListener('closed', onClosed)
+          } catch (_) {}
+        }
+        // 统一的出场: 压扁 (已压扁则幂等) → show → 开机展开。
+        // 兜底路径 (超时 / 加载失败) 也走这里, 保证任何情况下都不会 show 出一整块灰。
+        const enter = () => {
+          if (settled || win.isDestroyed()) return
+          settled = true
+          cleanup()
+          // 压扁 EJ 也要有超时: 页面 JS 若被阻塞 (大量同步初始化), EJ 的 Promise 可能很久不 resolve,
+          // 不能让窗口一直不显示。400ms 内没落地就直接 show (squashed 类多半已加上, body 已透明)。
+          const squash = Promise.race([
+            Promise.resolve().then(() => win.webContents.executeJavaScript(this._crtSquashJs())).catch(() => {}),
+            new Promise((r) => setTimeout(r, 400))
+          ])
+          squash.finally(() => {
+            if (win.isDestroyed()) { resolve(); return }
+            win.show()
+            // Wayland 下对隐藏窗口 setBounds 会被 clamp 到 minWidth/minHeight 且不可逆,
+            // 定位/定尺寸必须放在 show 之后 (X11/Windows 下同样生效)。
+            if (boundsAfterShow) { try { win.setBounds(boundsAfterShow) } catch (_) {} }
+            try { win.focus() } catch (_) {}
+            resolve()
+            // show 之后的下一帧再开机展开 (给合成器一帧把压扁态画出来)
+            setTimeout(() => {
+              if (win.isDestroyed()) return
+              try { win.webContents.executeJavaScript(this._crtExpandJs()).catch(() => {}) } catch (_) {}
+            }, 30)
+          })
+        }
+        const start = () => {
+          if (settled || win.isDestroyed()) return
+          console.log(`[PluginManager] fade-in start: ${win.webContents.getURL()}`)
+          enter()
+          // setOpacity 在 Wayland 下无效, 在其他平台提供 180ms 的淡入
+          const started = Date.now()
+          const total = 180
+          const tick = () => {
+            if (win.isDestroyed()) return
+            const progress = Math.min(1, (Date.now() - started) / total)
+            const eased = 1 - Math.pow(1 - progress, 3)
+            win.setOpacity(eased)
+            if (progress < 1) setTimeout(tick, 16)
+          }
+          tick()
+        }
+        // 兜底: 页面迟迟不加载 / 加载失败时不能让窗口永远不显示
+        fallbackTimer = setTimeout(() => { console.warn('[PluginManager] fade-in fallback (timeout)'); enter() }, 5000)
+        onFail = () => { console.warn('[PluginManager] fade-in fallback (did-fail-load)'); enter() }
+        win.webContents.on('did-fail-load', onFail)
+        onClosed = () => {
+          if (settled) return
+          settled = true
+          cleanup()
+          resolve()
+        }
+        win.once('closed', onClosed)
+        // 等页面加载完再开始, 否则开机动画播在一张还没内容的窗口上。
+        // 只信显式标记, 不用 isLoading(): 它在 did-finish-load 之后仍会返回 true 数百毫秒。
+        if (!win.__hundunPageLoaded) {
+          onLoad = () => {
+            // did-finish-load 后还差一帧 paint, 再等一帧
+            setTimeout(start, 30)
+          }
+          win.webContents.once('did-finish-load', onLoad)
+        } else {
+          start()
+        }
+      } catch (error) {
+        console.warn('[PluginManager] fade-in unavailable, showing directly:', error.message)
+        try { win.show() } catch (_) {}
+        resolve()
+      }
+    })
+  }
+
+  /**
+   * 子窗口淡出 (决策80): ~180ms 过渡到透明。不依赖插件实现自己的蒙版。
+   * @param {BrowserWindow} win
+   * @returns {Promise<void>}
+   */
+  _fadeOutPluginWindow (win, slideTo = null) {
+    return new Promise((resolve) => {
+      if (!win || win.isDestroyed()) { resolve(); return }
+      const total = 180
+      const started = Date.now()
+      const from = win.getBounds()
+      const target = slideTo || null
+      const tick = () => {
+        if (win.isDestroyed()) { resolve(); return }
+        const progress = Math.min(1, (Date.now() - started) / total)
+        // ease-in: 关机感 —— 先慢后快
+        const eased = Math.pow(progress, 2)
+        try {
+          win.setOpacity(1 - eased)
+          if (target) {
+            win.setBounds({
+              x: Math.round(from.x + (target.x - from.x) * eased),
+              y: Math.round(from.y + (target.y - from.y) * eased),
+              width: from.width,
+              height: from.height
+            })
+          }
+        } catch (error) {
+          console.warn('[PluginManager] fade-out unavailable:', error.message)
+          resolve()
+          return
+        }
+        if (progress < 1) {
+          setTimeout(tick, 16)
+        } else {
+          resolve()
+        }
+      }
+      tick()
+    })
   }
 
   /**
