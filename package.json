@@ -44,9 +44,22 @@
       "sounds/**/*",
       "!node_modules"
     ],
-    "extraResources": [],
+    "extraResources": [
+      {
+        "from": "build/file-icons",
+        "to": "file-icons",
+        "filter": [
+          "**/*.ico",
+          "**/*.png",
+          "hicolor/**"
+        ]
+      }
+    ],
     "asar": true,
-    "electronLanguages": ["en-US", "zh-CN"],
+    "electronLanguages": [
+      "en-US",
+      "zh-CN"
+    ],
     "afterAllArtifactBuild": "./scripts/patch-appimage.js",
     "win": {
       "target": "nsis",
@@ -61,16 +74,24 @@
       "artifactName": "${productName} Setup ${version}.${ext}"
     },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "icon": "build/icons",
       "category": "Utility",
       "description": "Retro handheld style desktop efficiency tool",
       "maintainer": "HundunDesktop Team <hundundesktop@example.com>",
       "executableName": "hundundesktop",
-      "mimeTypes": ["text/plain", "text/markdown"]
+      "mimeTypes": [
+        "text/plain",
+        "text/markdown"
+      ]
     },
     "deb": {
-      "packageName": "hundundesktop"
+      "packageName": "hundundesktop",
+      "afterInstall": "build/linux-after-install.tpl",
+      "afterRemove": "build/linux-after-remove.tpl"
     }
   },
   "keywords": [
