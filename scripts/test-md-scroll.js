@@ -71,8 +71,8 @@ app.whenReady().then(async () => {
     await sleep(250);
     check('首次点击激活块', await js(`!!mdActive && mdActive.start === ` + t1.start), JSON.stringify(await js(`mdActive`)));
 
-    // ---------- 3. 滚动后点击非活动块 → 滚动位置不跳顶 ----------
-    console.log('== 3. click another block keeps scroll ==');
+    // ---------- 3. 滚动后退出块编辑，再点击另一块 → 滚动位置不跳顶 ----------
+    console.log('== 3. dismiss and activate after scrolling ==');
     await js(`mdPreview.scrollTop = 800; true`);
     await sleep(120);
     const t3 = await js(`(() => {
@@ -83,15 +83,23 @@ app.whenReady().then(async () => {
         if (r.top > 40 && r.top < 300 && !b.classList.contains('is-active')) { target = b; break; }
       }
       if (!target) return { err: 'no target', before };
-      const r = target.getBoundingClientRect();
-      const topBefore = r.top;
-      target.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, clientX:r.left+20, clientY:r.top+6, view:window}));
+      const clickBlock = () => {
+        const rect = target.getBoundingClientRect();
+        target.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, cancelable: true, clientX: rect.left + 20, clientY: rect.top + 6, view: window
+        }));
+        return rect.top;
+      };
+      clickBlock();
+      const cleared = !mdHasActiveBlock() && document.activeElement !== mdTa;
+      const topBefore = clickBlock();
       const act = mdPreview.querySelector('.md-block.is-active');
-      return { before, after: mdPreview.scrollTop,
+      return { before, after: mdPreview.scrollTop, cleared,
                shift: Math.round(act.getBoundingClientRect().top - topBefore),
                start: +target.dataset.start };
     })()`);
     await sleep(300);
+    check('编辑时点击另一块先退出块编辑', t3.cleared === true, JSON.stringify(t3));
     check('点击后滚动位置不回到顶部', t3.after > 600, JSON.stringify(t3));
     check('滚动位置变化 < 60px (锚点补偿)', Math.abs(t3.after - t3.before) < 60, JSON.stringify(t3));
     check('被点击块视觉位移 = 0px', t3.shift === 0, 'shift=' + t3.shift);
@@ -122,7 +130,7 @@ app.whenReady().then(async () => {
 
     // ---------- 5. 真实鼠标输入 (含真实 focus 行为) ----------
     console.log('== 5. real mouse input ==');
-    await js(`mdPreview.scrollTop = 700; true`);
+    await js(`mdPreview.click(); mdPreview.scrollTop = 700; true`);
     await sleep(150);
     const before5 = await js(`mdPreview.scrollTop`);
     const pt5 = await js(`(() => {
@@ -133,16 +141,26 @@ app.whenReady().then(async () => {
       return null;
     })()`);
     if (pt5) {
-      win.webContents.sendInputEvent({ type: 'mouseMove', x: pt5.x, y: pt5.y });
-      await sleep(80);
-      win.webContents.sendInputEvent({ type: 'mouseDown', x: pt5.x, y: pt5.y, clickCount: 1, button: 'left' });
-      await sleep(80);
-      win.webContents.sendInputEvent({ type: 'mouseUp', x: pt5.x, y: pt5.y, clickCount: 1, button: 'left' });
-      await sleep(500);
+      const clickAt = async ({ x, y }) => {
+        win.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+        await sleep(80);
+        win.webContents.sendInputEvent({ type: 'mouseDown', x, y, clickCount: 1, button: 'left' });
+        await sleep(80);
+        win.webContents.sendInputEvent({ type: 'mouseUp', x, y, clickCount: 1, button: 'left' });
+        await sleep(500);
+      };
+      await clickAt(pt5);
       const after5 = await js(`mdPreview.scrollTop`);
       check('真实鼠标点击滚动保持', Math.abs(after5 - before5) < 60, before5 + ' -> ' + after5);
       check('焦点落在块内源码区', await js(`document.activeElement === mdTa`),
         await js(`document.activeElement && (document.activeElement.className || document.activeElement.tagName)`));
+      const footerPoint = await js(`(() => {
+        const rect = viewEditor.querySelector('.editor-status').getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      await clickAt(footerPoint);
+      check('真实鼠标点击底栏后退出块编辑', await js(`!mdHasActiveBlock() && document.activeElement !== mdTa`));
+      await clickAt(pt5);
     } else {
       check('真实鼠标点击滚动保持', false, '未找到视口内非活动块');
     }

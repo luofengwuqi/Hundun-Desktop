@@ -180,8 +180,11 @@
           }
         }
         if (e.key === 'Escape') {
+          const browsing = isMdBrowse();
+          if (browsing && e.isComposing) return;
           e.preventDefault();
           e.stopImmediatePropagation();
+          if (browsing && (e.repeat || deactivateMdBlock())) return;
           closeEditor();
         }
         return;

@@ -289,7 +289,7 @@ NewFolder    → NewFolder1    → NewFolder2 ...
 
 | 时机 | 行为 | 代码 |
 |------|------|------|
-| 关闭编辑器（✕ / `Esc`） | `writeFile` 写盘 + `saveFiles()` 写排序 | `closeEditor()` |
+| 关闭编辑器（✕ / `Esc`，Markdown 块编辑时先按 `Esc` 恢复渲染） | `writeFile` 写盘 + `saveFiles()` 写排序 | `closeEditor()` |
 | 每 5 秒自动保存 | 仅在编辑器视图内，写盘 + 显示 `✓ Saved` 1.5s | `startAutoSaveTimer()` |
 | `Ctrl+S` | 立即保存 + 显示指示器 | `saveEditorContent()` |
 | 窗口关闭 `beforeunload` | **双保险**：① 异步 `writeFile`；② 同步 `fasttxt:writeFileSync` | `autosave.js` + `theme-sync.js` |

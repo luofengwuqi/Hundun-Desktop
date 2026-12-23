@@ -96,16 +96,26 @@ app.whenReady().then(async () => {
     check('输入中活动块显示源码', (await js(`mdTa.value`)) === '# 标题 Hello\n', JSON.stringify(await js(`mdTa.value`)));
     const linesAfterType = await js(`editorContent.split('\\n').length`);
     check('行数未丢失', linesAfterType === 6, 'got ' + linesAfterType);
-    // 激活下一块 → 原块渲染为标题 (Typora 式)
-    await js(`activateMdBlock(2, 3, 0, 0); true`);
-    await sleep(200);
+    await js(`mdTa.click(); true`);
+    check('点击源码框内保留编辑焦点', await js(`mdHasActiveBlock() && document.activeElement === mdTa`));
+    await js(`mdPreview.querySelector('h2').click(); true`);
+    check('编辑时点击其他渲染块会清除源码焦点', await js(`
+      !mdHasActiveBlock() && !mdTa.isConnected && document.activeElement !== mdTa
+    `));
+    await js(`activateMdBlock(0, 2, 0, 0); mdPreview.click(); true`);
+    check('点击预览空白后清除活动块和源码焦点', await js(`
+      !mdHasActiveBlock() && !mdTa.isConnected && document.activeElement !== mdTa
+    `));
     const html4 = await js(`mdPreview.innerHTML`);
-    check('"# 标题 Hello" 被识别为 <h1>', String(html4).includes('<h1>标题 Hello</h1>'), String(html4).slice(0, 200));
-    check('活动块切换为 ## TODO 源码', (await js(`mdTa.value`)) === '## TODO');
+    check('点击空白后 "# 标题 Hello" 渲染为 <h1>', String(html4).includes('<h1>标题 Hello</h1>'), String(html4).slice(0, 200));
+    await js(`mdPreview.querySelector('h2').click(); true`);
+    check('点击下一块可继续编辑 ## TODO 源码', await js(`mdHasActiveBlock() && mdTa.value === '## TODO'`));
+    await js(`viewEditor.querySelector('.editor-status').click(); true`);
+    check('点击编辑器底栏也会清除源码焦点', await js(`!mdHasActiveBlock() && document.activeElement !== mdTa`));
 
     // ---------- 5. 滑块: 浏览 → 编辑 → 浏览 ----------
     console.log('== 5. mode switch ==');
-    await js(`setMdMode('edit'); true`);
+    await js(`activateMdBlock(2, 3, 0, 0); document.getElementById('mdModeEdit').click(); true`);
     await sleep(80);
     check('编辑模式: textarea 可见', await js(`getComputedStyle(editorTextarea).display !== 'none'`));
     check('编辑模式: 行号可见', await js(`getComputedStyle(lineNumbers).display !== 'none'`));
@@ -115,7 +125,7 @@ app.whenReady().then(async () => {
     const caretLine = await js(`editorTextarea.value.slice(0, editorTextarea.selectionStart).split('\\n').length - 1`);
     check('光标从活动块映射回源码行 2', caretLine === 2, 'got ' + caretLine);
 
-    await js(`setMdMode('browse'); true`);
+    await js(`document.getElementById('mdModeBrowse').click(); true`);
     await sleep(200);
     check('切回浏览: 预览可见', await js(`getComputedStyle(mdPreview).display !== 'none'`));
     check('切回浏览: 活动块跟随光标', await js(`!!mdActive && mdActive.start === 2`), JSON.stringify(await js(`mdActive`)));
@@ -165,11 +175,22 @@ app.whenReady().then(async () => {
     await sleep(200);
     check('再次 undo 回到 # A1', (await js(`editorContent`)) === midUndo);
 
-    // ---------- 8. 关闭编辑器 → 保存落盘 + 视图复位 ----------
-    console.log('== 8. close & save ==');
-    await js(`closeEditor(); true`);
-    await sleep(400);
-    check('回到主视图', await js(`currentView === 'main'`));
+    // ---------- 8. Esc 退出块编辑 → 再按 Esc 保存并关闭 ----------
+    console.log('== 8. Escape & save ==');
+    const pressEscape = (repeat = false) => js(`
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, repeat: ${repeat}
+      }));
+      true`);
+    await pressEscape();
+    check('有活动块时 Esc 恢复渲染并留在文档', await js(`
+      isMdBrowse() && !mdHasActiveBlock() && document.activeElement !== mdTa
+        && mdPreview.querySelector('h1')?.textContent === 'A1'
+    `));
+    await pressEscape(true);
+    check('持续按住 Esc 留在文档', await js(`currentView === 'editor'`));
+    await pressEscape();
+    check('无活动块时按 Esc 回到主视图', await waitFor(`currentView === 'main'`));
     check('滑块已隐藏', await js(`mdModeSwitch.style.display === 'none'`));
     check('预览已隐藏', await js(`mdPreview.style.display === 'none'`));
     check('textarea 已恢复可见', await js(`getComputedStyle(editorTextarea).display !== 'none'`));

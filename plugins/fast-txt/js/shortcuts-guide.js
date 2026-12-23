@@ -41,7 +41,7 @@ const SHORTCUT_GUIDE_ZH = `# 快捷键操作指南
 | Ctrl + = / Ctrl + - | 放大 / 缩小字号（只缩放正文，不缩放窗口） |
 | Ctrl + 滚轮 | 同上，滚轮缩放字号 |
 | Tab | 插入两个空格 |
-| Esc | 关闭编辑器 |
+| Esc | 结束 Markdown 块编辑，或保存并关闭编辑器 |
 
 查找栏里：Enter 下一个、Shift + Enter 上一个、Esc 关闭。
 
@@ -49,7 +49,7 @@ const SHORTCUT_GUIDE_ZH = `# 快捷键操作指南
 
 打开 .md 文件默认进**浏览模式**（Typora 式实时渲染，不是纯文本）。
 
-- 点任意一段 → 直接改那一段的源码，其余部分照常渲染
+- 点渲染块可编辑源码。点击文本框外或按 Esc，当前块恢复渲染
 - 右下角「浏览 / 编辑」滑块切换整体视图
 - **Ctrl + Tab** 在浏览和编辑之间来回切
 
@@ -96,7 +96,7 @@ drop into the shredder to delete permanently.
 | Ctrl + = / Ctrl + - | Zoom font size in / out (text only, not the window) |
 | Ctrl + scroll | Same, zoom the font with the wheel |
 | Tab | Insert two spaces |
-| Esc | Close the editor |
+| Esc | Exit Markdown block editing, or save and close the editor |
 
 Find bar: Enter next, Shift + Enter previous, Esc close.
 
@@ -104,7 +104,7 @@ Find bar: Enter next, Shift + Enter previous, Esc close.
 
 .md files open in **browse mode** (Typora-style live rendering).
 
-- Click any block to edit that block's source, everything else stays rendered
+- Click a rendered block to edit its source. Click outside the text box or press Esc to render it again
 - The 浏览 / 编辑 switch at the bottom right toggles the whole view
 - **Ctrl + Tab** flips between browse and edit
 

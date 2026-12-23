@@ -251,6 +251,13 @@
       mdTa.focus({ preventScroll: true });
     };
 
+    const deactivateMdBlock = () => {
+      if (!mdActive) return false;
+      mdActive = null;
+      scheduleMdRender(true);
+      return true;
+    };
+
     // 输入回写: 活动块行区间替换 (textarea 行数变化 → 区间随之伸缩)
     const onMdTaInput = () => {
       if (!mdActive) return;
@@ -378,20 +385,31 @@
 
     // ========== 事件绑定 ==========
     if (mdPreviewEl) {
-      // 点击渲染块 → 激活为源码编辑; 点击链接 → 系统浏览器打开
-      mdPreviewEl.addEventListener('click', (e) => {
-        const a = e.target.closest && e.target.closest('a[href]');
-        if (a) {
+      viewEditor.addEventListener('click', (e) => {
+        const target = e.target;
+        const modeButton = target.closest?.('.md-mode-seg');
+        if (modeButton) {
+          const mode = modeButton.dataset.mode;
+          playSound('click');
+          if (mode === mdMode) deactivateMdBlock();
+          setMdMode(mode);
+          return;
+        }
+        if (!isMdBrowse() || mdTa.contains(target)) return;
+
+        const link = target.closest?.('a[href]');
+        const wasEditing = deactivateMdBlock();
+        if (link) {
           e.preventDefault();
-          const href = a.getAttribute('href') || '';
+          const href = link.getAttribute('href') || '';
           if (/^https?:\/\//i.test(href)) {
             try { require('electron').ipcRenderer.invoke('app:openExternal', href); } catch (_) {}
           }
           return;
         }
-        if (mdTa.contains(e.target)) return; // 正在编辑的源码区 → 原生光标行为
+        if (wasEditing) return;
 
-        const blockEl = e.target.closest && e.target.closest('.md-block');
+        const blockEl = target.closest?.('.md-block');
         if (!blockEl) return;
         const start = +blockEl.dataset.start;
         const end = +blockEl.dataset.end;
@@ -405,12 +423,6 @@
         const srcLine = lines[Math.min(start + localLine, lines.length - 1)] || '';
         const col = Math.max(0, Math.min(Math.round((e.clientX - rect.left - 8) / mdCharWidth()), srcLine.length));
 
-        if (mdActive && mdActive.start === start && mdActive.end === end) {
-          // 已是活动块: 只重设光标
-          setTaCaret(mdTa, localLine, col);
-          mdTa.focus({ preventScroll: true });
-          return;
-        }
         activateMdBlock(start, end, localLine, col);
       });
 
@@ -427,16 +439,6 @@
         e.preventDefault();
         adjustEditorFontSize(e.deltaY > 0 ? -1 : 1);
       }, { passive: false });
-    }
-
-    // 滑块: 点击切换浏览/编辑
-    if (mdModeSwitchEl) {
-      mdModeSwitchEl.addEventListener('click', (e) => {
-        const seg = e.target.closest && e.target.closest('.md-mode-seg');
-        if (!seg) return;
-        playSound('click');
-        setMdMode(seg.dataset.mode);
-      });
     }
 
     // 源码 textarea: 输入 / 输入法 / Tab
