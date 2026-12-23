@@ -95,6 +95,20 @@ app.whenReady().then(async () => {
     check('isScriptFile(.bat) = false (linux)', await js(`isScriptFile('a.bat')`) === false);
     check('isScriptFile(.txt) = false', await js(`isScriptFile('a.txt')`) === false);
 
+    const selectedName = await js(`(async () => {
+      await fsAPI().writeFile('draft.v2.sh', '#!/bin/sh');
+      await loadFilesFromDisk();
+      startRename(files.find(file => file.name === 'draft.v2.sh'));
+      const input = document.querySelector('.file-rename-input');
+      const selected = input.value.slice(input.selectionStart, input.selectionEnd);
+      input.setRangeText('renamed', input.selectionStart, input.selectionEnd);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      return selected;
+    })()`);
+    check('脚本改名只选中主文件名', selectedName === 'draft.v2', selectedName);
+    check('替换选中文字后保留 .sh', await waitFor('files.some(file => file.name === "renamed.sh")') &&
+      fss.existsSync(path.join(DATA_ROOT, 'renamed.sh')));
+
     // ---------- 3. 新建菜单只含 .sh ----------
     console.log('== 3. create menu ==');
     await js(`showCreateMenu(); true`);

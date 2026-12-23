@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FastImage</title>
+  <link rel="stylesheet" href="../fonts/fonts.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="fastimage-app" id="app">
+    <header class="header">
+      <div class="theme">
+        <span data-label="dark"></span>
+        <button id="themeToggle" class="theme-toggle" type="button" role="switch" data-title="changeTheme" aria-checked="false"></button>
+        <span data-label="light"></span>
+      </div>
+      <div class="logo"><span aria-hidden="true">🖼️</span><span>FastImage</span></div>
+      <button id="pinBtn" class="window-btn pin" type="button" data-title="pin" aria-pressed="false">📌</button>
+      <button id="minBtn" class="window-btn minimize" type="button" data-title="minimize"></button>
+      <button id="closeBtn" class="window-btn close" type="button" data-title="close">✕</button>
+    </header>
+
+    <main id="home" class="home">
+      <div class="search">
+        <span aria-hidden="true">⌕</span>
+        <input id="search" type="search" data-placeholder="search">
+      </div>
+      <p class="notice" data-label="imageNotice"></p>
+      <div id="fileGrid" class="file-grid"></div>
+      <div id="trashZone" class="trash-zone">
+        <span class="trash-icon-large" aria-hidden="true">🗑️</span>
+      </div>
+      <button id="emptyTrashBtn" class="empty-trash-btn" type="button" data-title="shredAll" hidden>
+        <span class="empty-trash-icon" aria-hidden="true">🗑️</span>
+        <span class="empty-trash-label" data-label="shredBtn"></span>
+      </button>
+      <div id="shredderZone" class="shredder-zone" hidden>
+        <span class="shredder-icon" aria-hidden="true">⚙️</span>
+        <span class="shredder-label" data-label="shredder"></span>
+      </div>
+    </main>
+    <footer id="homeFooter" class="home-footer">
+      <div id="footerButtons" class="footer-buttons">
+        <button id="openBtn" class="footer-btn add-btn" type="button" data-title="importTitle">
+          <span class="btn-icon" aria-hidden="true">＋</span>
+        </button>
+        <button id="trashBtn" class="footer-btn trash-btn" type="button" data-title="showDeleted">
+          <span class="btn-icon" aria-hidden="true">🗑️</span>
+        </button>
+        <button id="folderBtn" class="footer-btn folder-btn" type="button" data-title="openFolder">
+          <span class="btn-icon" aria-hidden="true">📁</span>
+        </button>
+        <button id="refreshBtn" class="footer-btn refresh-btn" type="button" data-title="refresh">
+          <span class="btn-icon" aria-hidden="true">
+            <svg class="btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="21 4 21 10 15 10"></polyline>
+              <polyline points="3 20 3 14 9 14"></polyline>
+              <path d="M4.2 9a8.5 8.5 0 0 1 14-3.2L21 10"></path>
+              <path d="M19.8 15a8.5 8.5 0 0 1-14 3.2L3 14"></path>
+            </svg>
+          </span>
+        </button>
+      </div>
+      <div class="footer-info">
+        <span id="homeStatus" class="home-status" role="status"></span>
+        <span id="fileCount" class="file-count"></span>
+      </div>
+    </footer>
+
+    <main id="editor" class="editor" hidden>
+      <div class="document-bar">
+        <button id="backBtn" class="action" type="button" data-label="back"></button>
+        <span id="documentName" class="document-name"></span>
+        <span id="saveStatus" role="status"></span>
+        <button id="saveBtn" class="action primary" type="button" data-label="save" data-title="saveTitle"></button>
+      </div>
+      <div id="viewport" class="viewport region" tabindex="0" role="region" data-title="image">
+        <div id="pages" class="pages"></div>
+      </div>
+      <div class="editor-footer">
+        <div id="tools" class="tools region" tabindex="-1" role="group" data-title="tools"></div>
+        <section id="thicknessRegion" class="thickness-region region" tabindex="-1" role="group" data-title="thickness">
+          <div id="thicknessControl" class="thickness-control" hidden>
+            <label for="thicknessSlider" class="thickness-label" data-label="thickness"></label>
+            <input id="thicknessSlider" class="thickness-slider" type="range" min="1" max="40" step="1" value="3" data-title="thickness">
+            <output id="thicknessValue" class="thickness-value" for="thicknessSlider"></output>
+          </div>
+          <p id="editorHint" class="editor-hint"></p>
+        </section>
+        <section id="paletteRegion" class="palette-region region" tabindex="-1" data-title="palette">
+          <div class="palette-heading">
+            <button id="paletteToggle" class="action" type="button" data-label="palette" aria-controls="palette" aria-expanded="false"></button>
+            <div class="palette-slot">
+              <div id="palette" class="palette-drawer" role="group" data-title="palette"></div>
+            </div>
+            <output id="zoomLevel"></output>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <dialog id="colorDialog" class="color-dialog">
+      <form id="colorForm">
+        <label for="colorInput" data-label="customColor"></label>
+        <input id="colorInput" type="text" placeholder="#fff / (25, 25, 25)" autocomplete="off" spellcheck="false">
+        <p id="colorError" role="status"></p>
+        <div>
+          <button id="cancelColor" class="action" type="button" data-label="cancel"></button>
+          <button class="action primary" type="submit" data-label="confirm"></button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirmDialog" class="confirm-dialog">
+      <form id="confirmForm">
+        <h2 id="confirmTitle"></h2>
+        <p id="confirmMessage"></p>
+        <div>
+          <button id="confirmCancel" class="action" type="button" data-label="cancel"></button>
+          <button id="confirmOk" class="action danger" type="submit" data-label="confirm"></button>
+        </div>
+      </form>
+    </dialog>
+    <div id="importDropHint" class="import-drop-hint" hidden>
+      <span data-label="dropHint"></span>
+    </div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </div>
+  <script src="js/strings.js"></script>
+  <script src="js/image-model.js"></script>
+  <script src="js/editor.js"></script>
+  <script src="js/importer.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

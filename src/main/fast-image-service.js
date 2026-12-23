@@ -1,0 +1,558 @@
+const fs = require('node:fs/promises')
+const { constants } = require('node:fs')
+const path = require('node:path')
+const { createHash, randomUUID } = require('node:crypto')
+
+const extensions = { pdf: 'pdf', jpg: 'jpeg', jpeg: 'jpeg', png: 'png' }
+const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+const trashDirName = '.trash'
+const orderFileName = '.order.json'
+const invalidNamePattern = /[\\/:*?"<>|\x00-\x1f]/
+
+function fileError(code) {
+  return Object.assign(new Error(code), { code })
+}
+
+function digest(value) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function matchesFormat(bytes, format) {
+  if (format === 'png') return bytes.subarray(0, 8).equals(pngSignature)
+  if (format === 'jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  return bytes.subarray(0, 1024).includes('%PDF-')
+}
+
+function validHistory(history) {
+  return Boolean(history && Array.isArray(history.actions) && Number.isSafeInteger(history.cursor) &&
+    history.cursor >= 0 && history.cursor <= history.actions.length)
+}
+
+function formatOf(name) {
+  const extension = path.extname(String(name || '')).slice(1).toLowerCase()
+  return Object.hasOwn(extensions, extension) ? extensions[extension] : null
+}
+
+function validateBaseName(name, requireSupported = true) {
+  if (typeof name !== 'string' || !name || name === '.' || name === '..' ||
+      name !== path.basename(name) || invalidNamePattern.test(name)) {
+    throw fileError('INVALID_NAME')
+  }
+  if (requireSupported && !formatOf(name)) throw fileError('UNSUPPORTED_FORMAT')
+  return name
+}
+
+async function exists(target) {
+  try {
+    await fs.access(target)
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+async function freeName(dir, desired) {
+  const extension = path.extname(desired)
+  const stem = desired.slice(0, desired.length - extension.length)
+  let candidate = desired
+  let counter = 2
+  while (await exists(path.join(dir, candidate))) {
+    candidate = `${stem} (${counter})${extension}`
+    counter++
+  }
+  return candidate
+}
+
+function sortByOrder(entries, order) {
+  const rank = new Map()
+  for (const [index, name] of order.entries()) {
+    if (!rank.has(name)) rank.set(name, index)
+  }
+  return entries.sort((first, second) => {
+    const firstRank = rank.get(first.name)
+    const secondRank = rank.get(second.name)
+    if (firstRank !== undefined || secondRank !== undefined) {
+      if (firstRank === undefined) return 1
+      if (secondRank === undefined) return -1
+      return firstRank - secondRank
+    }
+    return first.name.localeCompare(second.name)
+  })
+}
+
+async function readJSON(file, fallback) {
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return fallback
+    throw error
+  }
+}
+
+async function atomicWrite(file, data, mode = 0o600, beforeRename) {
+  const temporary = path.join(path.dirname(file), `.fast-image-${randomUUID()}.tmp`)
+  try {
+    const handle = await fs.open(temporary, 'wx', mode)
+    try {
+      await handle.writeFile(data)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    if (beforeRename) await beforeRename()
+    await fs.rename(temporary, file)
+  } finally {
+    await fs.unlink(temporary).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  }
+}
+
+function atomicJSON(file, value) {
+  return atomicWrite(file, JSON.stringify(value))
+}
+
+class FastImageService {
+  constructor(root) {
+    this.root = root
+    this.libraryRoot = path.join(root, 'file')
+    this.trashRoot = path.join(this.libraryRoot, trashDirName)
+    this.libraryQueue = `${root}:library`
+    this.documents = new Map()
+    this.queues = new Map()
+  }
+
+  enqueue(key, operation) {
+    const previous = this.queues.get(key) || Promise.resolve()
+    const current = previous.catch(() => {}).then(operation)
+    this.queues.set(key, current)
+    return current.finally(() => {
+      if (this.queues.get(key) === current) this.queues.delete(key)
+    })
+  }
+
+  async ensureLibrary() {
+    await fs.mkdir(this.trashRoot, { recursive: true })
+  }
+
+  async readOrder() {
+    const fallback = { schema: 1, active: [], trash: [] }
+    try {
+      const data = await readJSON(path.join(this.libraryRoot, orderFileName), fallback)
+      if (!data || typeof data !== 'object') return fallback
+      return {
+        schema: 1,
+        active: Array.isArray(data.active) ? data.active.filter(name => typeof name === 'string') : [],
+        trash: Array.isArray(data.trash) ? data.trash.filter(name => typeof name === 'string') : []
+      }
+    } catch {
+      return fallback
+    }
+  }
+
+  async writeOrder(order) {
+    await atomicJSON(path.join(this.libraryRoot, orderFileName), {
+      schema: 1,
+      active: order.active,
+      trash: order.trash
+    })
+  }
+
+  async scanEntries(dir) {
+    let entries
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+    const files = []
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith('.')) continue
+      const format = formatOf(entry.name)
+      if (!format) continue
+      const target = path.join(dir, entry.name)
+      let stat
+      try {
+        stat = await fs.stat(target)
+      } catch (error) {
+        if (error.code === 'ENOENT') continue
+        throw error
+      }
+      files.push({
+        name: entry.name,
+        path: target,
+        format,
+        size: stat.size,
+        mtime: stat.mtimeMs
+      })
+    }
+    return files
+  }
+
+  async library() {
+    await this.ensureLibrary()
+    const order = await this.readOrder()
+    const [files, trash] = await Promise.all([
+      this.scanEntries(this.libraryRoot),
+      this.scanEntries(this.trashRoot)
+    ])
+    return {
+      root: this.libraryRoot,
+      files: sortByOrder(files, order.active),
+      trash: sortByOrder(trash, order.trash).map(file => ({ ...file, deleted: true }))
+    }
+  }
+
+  async libraryPath() {
+    await this.ensureLibrary()
+    return this.libraryRoot
+  }
+
+  async relocateEditState(oldPath, newPath) {
+    const oldKey = digest(oldPath)
+    const newKey = digest(newPath)
+    if (oldKey === newKey) return
+    const editsRoot = path.join(this.root, 'edits')
+    const oldDir = path.join(editsRoot, oldKey)
+    const newDir = path.join(editsRoot, newKey)
+    try {
+      await fs.access(oldDir)
+      if (await exists(newDir)) return
+      await fs.mkdir(editsRoot, { recursive: true })
+      await fs.rename(oldDir, newDir)
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.warn('[FastImage] relocateEditState failed:', error.message)
+    }
+  }
+
+  async removeEditState(filePath) {
+    const dir = path.join(this.root, 'edits', digest(filePath))
+    await fs.rm(dir, { recursive: true, force: true }).catch(error => {
+      console.warn('[FastImage] removeEditState failed:', error.message)
+    })
+  }
+
+  async rewriteRecent(oldPath, newPath) {
+    await this.enqueue(this.root, async () => {
+      const recent = await this.recent()
+      const next = []
+      let changed = false
+      for (const entry of recent) {
+        if (entry.path === oldPath) {
+          changed = true
+          if (newPath) {
+            next.push({
+              ...entry,
+              id: digest(newPath),
+              name: path.basename(newPath),
+              path: newPath,
+              format: formatOf(newPath) || entry.format
+            })
+          }
+        } else if (newPath && entry.path === newPath) {
+          changed = true
+        } else {
+          next.push(entry)
+        }
+      }
+      if (!changed) return
+      await fs.mkdir(this.root, { recursive: true })
+      await atomicJSON(path.join(this.root, 'recent.json'), next.slice(0, 30))
+    })
+  }
+
+  async rename(oldName, newName) {
+    validateBaseName(oldName)
+    validateBaseName(newName)
+    if (formatOf(oldName) !== formatOf(newName)) throw fileError('FORMAT_MISMATCH')
+    return await this.enqueue(this.libraryQueue, async () => {
+      await this.ensureLibrary()
+      if (oldName === newName) return { name: newName }
+      const source = path.join(this.libraryRoot, oldName)
+      const target = path.join(this.libraryRoot, newName)
+      const sourceStat = await fs.stat(source).catch(error => {
+        if (error.code === 'ENOENT') throw fileError('NOT_FOUND')
+        throw error
+      })
+      if (!sourceStat.isFile()) throw fileError('NOT_FOUND')
+      if (await exists(target)) {
+        const [realSource, realTarget] = await Promise.all([fs.realpath(source), fs.realpath(target)])
+        const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin'
+        const sameFile = realSource === realTarget ||
+          (caseInsensitive && realSource.toLowerCase() === realTarget.toLowerCase())
+        if (!sameFile) {
+          throw fileError('EXISTS')
+        }
+      }
+      await fs.rename(source, target)
+      const order = await this.readOrder()
+      order.active = order.active.map(name => name === oldName ? newName : name)
+      await this.writeOrder(order)
+      await this.relocateEditState(source, target)
+      await this.rewriteRecent(source, target)
+      return { name: newName }
+    })
+  }
+
+  async moveToTrash(name) {
+    validateBaseName(name)
+    return await this.enqueue(this.libraryQueue, async () => {
+      await this.ensureLibrary()
+      const source = path.join(this.libraryRoot, name)
+      if (!(await exists(source))) throw fileError('NOT_FOUND')
+      const diskName = await freeName(this.trashRoot, name)
+      const target = path.join(this.trashRoot, diskName)
+      await fs.rename(source, target)
+      const order = await this.readOrder()
+      order.active = order.active.filter(item => item !== name)
+      order.trash = [...order.trash.filter(item => item !== diskName), diskName]
+      await this.writeOrder(order)
+      await this.relocateEditState(source, target)
+      await this.rewriteRecent(source, null)
+      return { name: diskName }
+    })
+  }
+
+  async restoreFromTrash(name) {
+    validateBaseName(name)
+    return await this.enqueue(this.libraryQueue, async () => {
+      await this.ensureLibrary()
+      const source = path.join(this.trashRoot, name)
+      if (!(await exists(source))) throw fileError('NOT_FOUND')
+      const restoredName = await freeName(this.libraryRoot, name)
+      const target = path.join(this.libraryRoot, restoredName)
+      await fs.rename(source, target)
+      const order = await this.readOrder()
+      order.trash = order.trash.filter(item => item !== name)
+      order.active = [...order.active.filter(item => item !== restoredName), restoredName]
+      await this.writeOrder(order)
+      await this.relocateEditState(source, target)
+      return { name: restoredName }
+    })
+  }
+
+  async shred(name) {
+    validateBaseName(name)
+    return await this.enqueue(this.libraryQueue, async () => {
+      await this.ensureLibrary()
+      const target = path.join(this.trashRoot, name)
+      if (!(await exists(target))) throw fileError('NOT_FOUND')
+      await fs.unlink(target)
+      await this.removeEditState(target)
+      const order = await this.readOrder()
+      order.trash = order.trash.filter(item => item !== name)
+      await this.writeOrder(order)
+      return { name }
+    })
+  }
+
+  async shredAll() {
+    return await this.enqueue(this.libraryQueue, async () => {
+      await this.ensureLibrary()
+      const entries = await this.scanEntries(this.trashRoot)
+      for (const entry of entries) {
+        await fs.unlink(entry.path).catch(error => {
+          if (error.code !== 'ENOENT') throw error
+        })
+        await this.removeEditState(entry.path)
+      }
+      const order = await this.readOrder()
+      order.trash = []
+      await this.writeOrder(order)
+      return { count: entries.length }
+    })
+  }
+
+  async reorder(view, names) {
+    if (view !== 'active' && view !== 'trash') throw fileError('INVALID_VIEW')
+    if (!Array.isArray(names) || names.length > 5000) throw fileError('INVALID_ORDER')
+    return await this.enqueue(this.libraryQueue, async () => {
+      await this.ensureLibrary()
+      const dir = view === 'trash' ? this.trashRoot : this.libraryRoot
+      const entries = await this.scanEntries(dir)
+      const available = new Map(entries.map(entry => [entry.name, entry]))
+      const ordered = []
+      const seen = new Set()
+      for (const name of names) {
+        if (typeof name !== 'string' || seen.has(name) || !available.has(name)) continue
+        seen.add(name)
+        ordered.push(name)
+      }
+      const remainder = entries.map(entry => entry.name).filter(name => !seen.has(name)).sort()
+      const finalOrder = [...ordered, ...remainder]
+      const order = await this.readOrder()
+      order[view] = finalOrder
+      await this.writeOrder(order)
+      return finalOrder
+    })
+  }
+
+  async recent() {
+    return await readJSON(path.join(this.root, 'recent.json'), [])
+  }
+
+  async remember(document) {
+    await this.enqueue(this.root, async () => {
+      const recent = await this.recent()
+      const entry = { id: document.key, name: document.name, path: document.path, format: document.format }
+      await fs.mkdir(this.root, { recursive: true })
+      await atomicJSON(path.join(this.root, 'recent.json'), [
+        entry, ...recent.filter(item => item.id !== entry.id)
+      ].slice(0, 30))
+    })
+  }
+
+  async openRecent(owner, key) {
+    const entry = (await this.recent()).find(item => item.id === key)
+    if (!entry) throw fileError('NOT_FOUND')
+    return await this.open(owner, entry.path)
+  }
+
+  async open(owner, selectedPath) {
+    if (typeof selectedPath !== 'string' || !path.isAbsolute(selectedPath)) throw fileError('NOT_FOUND')
+    const source = await fs.realpath(selectedPath)
+    const extension = path.extname(source).slice(1).toLowerCase()
+    const format = Object.hasOwn(extensions, extension) && extensions[extension]
+    if (!format) throw fileError('UNSUPPORTED_FORMAT')
+
+    return await this.enqueue(source, async () => {
+      if (!(await fs.stat(source)).isFile()) throw fileError('NOT_FOUND')
+      const bytes = await fs.readFile(source)
+      if (!matchesFormat(bytes, format)) throw fileError('INVALID_FILE')
+
+      const sourceHash = digest(bytes)
+      const key = digest(source)
+      const folder = path.join(this.root, 'edits', key)
+      const stateFile = path.join(folder, 'state.json')
+      const baseFile = path.join(folder, 'original')
+      let restored = false
+      let archived = false
+      let base = bytes
+      let state
+      try {
+        state = await readJSON(stateFile, null)
+        if (state) {
+          if (state.schema !== 1 || !validHistory(state.history)) throw fileError('RECOVERY_INVALID')
+          if (state.inFlight?.hash === sourceHash) {
+            state.sourceHash = sourceHash
+            state.savedRevision = state.inFlight.revision
+            state.inFlight = null
+            await atomicJSON(stateFile, state)
+          }
+          if (state.sourceHash !== sourceHash) throw fileError('SOURCE_CHANGED')
+          base = await fs.readFile(baseFile)
+          if (!matchesFormat(base, format) || digest(base) !== state.baseHash) throw fileError('RECOVERY_INVALID')
+          restored = true
+        }
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && !['RECOVERY_INVALID', 'SOURCE_CHANGED', 'ENOENT'].includes(error.code)) {
+          throw error
+        }
+        await fs.rename(folder, `${folder}-recovery-${randomUUID()}`)
+        archived = true
+        state = null
+        base = bytes
+      }
+
+      const document = {
+        id: randomUUID(),
+        key,
+        name: path.basename(source),
+        path: source,
+        format,
+        folder,
+        stateFile,
+        baseFile,
+        base,
+        hasBase: restored,
+        state: state || {
+          schema: 1,
+          baseHash: sourceHash,
+          sourceHash,
+          history: { actions: [], cursor: 0 },
+          revision: 0,
+          savedRevision: 0,
+          inFlight: null
+        }
+      }
+      await this.remember(document)
+      this.documents.set(owner, document)
+      return {
+        id: document.id,
+        name: document.name,
+        path: source,
+        format,
+        bytes: base,
+        archived,
+        history: document.state.history,
+        revision: document.state.revision,
+        savedRevision: document.state.savedRevision
+      }
+    })
+  }
+
+  document(owner, id) {
+    const document = this.documents.get(owner)
+    if (!document || document.id !== id) throw fileError('DOCUMENT_CLOSED')
+    return document
+  }
+
+  close(owner, id) {
+    if (!id || this.documents.get(owner)?.id === id) this.documents.delete(owner)
+  }
+
+  async stage(owner, id, revision, history) {
+    const document = this.document(owner, id)
+    return await this.enqueue(document.path, async () => {
+      if (!Number.isSafeInteger(revision) || revision < document.state.revision || !validHistory(history)) {
+        throw fileError('INVALID_REVISION')
+      }
+      if (revision === document.state.revision) return revision
+      if (!document.hasBase) {
+        await fs.mkdir(document.folder, { recursive: true })
+        await atomicWrite(document.baseFile, document.base)
+        document.hasBase = true
+      }
+      const state = { ...document.state, revision, history }
+      await atomicJSON(document.stateFile, state)
+      document.state = state
+      return revision
+    })
+  }
+
+  async write(owner, id, revision, output) {
+    const document = this.document(owner, id)
+    return await this.enqueue(document.path, async () => {
+      const state = document.state
+      if (revision !== state.revision) return { savedRevision: state.savedRevision }
+      if (revision <= state.savedRevision) return { savedRevision: state.savedRevision }
+      if (!(output instanceof Uint8Array)) throw fileError('INVALID_FILE')
+      const bytes = Buffer.from(output.buffer, output.byteOffset, output.byteLength)
+      if (!matchesFormat(bytes, document.format)) throw fileError('INVALID_FILE')
+
+      const file = await fs.lstat(document.path)
+      if (!file.isFile()) throw fileError('SOURCE_CHANGED')
+      await fs.access(document.path, constants.W_OK)
+
+      const hash = digest(bytes)
+      const inFlight = { hash, revision }
+      const writing = { ...state, inFlight }
+      await atomicJSON(document.stateFile, writing)
+      document.state = writing
+      await atomicWrite(document.path, bytes, file.mode & 0o777, async () => {
+        if (!(await fs.lstat(document.path)).isFile() ||
+            digest(await fs.readFile(document.path)) !== state.sourceHash) {
+          throw fileError('SOURCE_CHANGED')
+        }
+      })
+      const saved = { ...writing, sourceHash: hash, savedRevision: revision, inFlight: null }
+      document.state = saved
+      await atomicJSON(document.stateFile, saved)
+      return { savedRevision: revision }
+    })
+  }
+}
+
+module.exports = { FastImageService, fastImageExtensions: Object.keys(extensions) }

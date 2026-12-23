@@ -15,10 +15,10 @@ import {
 // 存储位置: <userData>/settings.json (决策66 之前是 localStorage 的
 //   hundundesktop-plugins / -removed / -plugin-order-version, 老值首次读取时自动补写)
 
-// 默认排序基线 (决策64): FastTXT → Music → TASK → FastCmd → CALC
+// 默认排序基线 (决策64): FastTXT → FastImage → Music → TASK → FastCmd → CALC
 // 只列需要固定位置的 id; 未列出的插件(用户安装)保持原有相对顺序排在尾部
-const DEFAULT_ORDER = ['fast-txt', 'music', 'task', 'fast-cmd', 'calculator']
-const DEFAULT_ORDER_VERSION = 2
+const DEFAULT_ORDER = ['fast-txt', 'fast-image', 'music', 'task', 'fast-cmd', 'calculator']
+const DEFAULT_ORDER_VERSION = 3
 
 export const usePluginStore = defineStore('plugin', () => {
   // 插件列表（从磁盘加载或动态添加）
@@ -42,6 +42,18 @@ export const usePluginStore = defineStore('plugin', () => {
       description: 'Text file manager & editor',
       icon: '📄',
       version: '1.0.0',
+      author: 'HundunDesktop',
+      enabled: true,
+      color: '#00d4ff',
+      windowSize: { width: 800, height: 540 },
+      state: 'unloaded'
+    },
+    {
+      id: 'fast-image',
+      name: 'FastImage',
+      description: 'Open and edit images and rendered PDF pages',
+      icon: '🖼️',
+      version: '2026.4.8',
       author: 'HundunDesktop',
       enabled: true,
       color: '#00d4ff',

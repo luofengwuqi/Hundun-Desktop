@@ -55,7 +55,8 @@
       nameEl.textContent = '';
       nameEl.appendChild(input);
       input.focus();
-      input.select();
+      const extensionStart = target.isFolder ? -1 : input.value.lastIndexOf('.');
+      input.setSelectionRange(0, extensionStart > 0 ? extensionStart : input.value.length);
 
       // Enter → 确认, Esc → 取消, 失焦 → 确认
       input.addEventListener('keydown', (e) => {

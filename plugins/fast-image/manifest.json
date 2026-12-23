@@ -1,0 +1,15 @@
+{
+  "id": "fast-image",
+  "name": "FastImage",
+  "description": "Open and edit images and rendered PDF pages",
+  "icon": "🖼️",
+  "color": "#00d4ff",
+  "version": "2026.4.8",
+  "author": "HundunDesktop",
+  "entry": "main.html",
+  "windowSize": {
+    "width": 800,
+    "height": 540
+  },
+  "permissions": ["storage"]
+}

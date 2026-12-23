@@ -555,7 +555,8 @@ const launchApp = async (plugin) => {
     try {
       const { ipcRenderer } = require('electron')
       const result = await ipcRenderer.invoke('plugin-manager:launch', plugin.id, {
-        pluginId: plugin.id
+        pluginId: plugin.id,
+        theme: themeStore.isDarkMode ? 'dark' : 'light'
       })
       if (!result || !result.success) {
         console.error('Plugin launch failed:', result?.error)
@@ -978,7 +979,8 @@ const continueToChild = async () => {
         const { ipcRenderer } = require('electron')
         const result = await ipcRenderer.invoke('plugin-manager:launch', plugin.id, {
           pluginId: plugin.id,
-          pluginPath: plugin.pluginPath || `plugins/${plugin.id}`
+          pluginPath: plugin.pluginPath || `plugins/${plugin.id}`,
+          theme: themeStore.isDarkMode ? 'dark' : 'light'
         })
         if (!result || !result.success) {
           console.error('Failed to relaunch plugin window:', result?.error)

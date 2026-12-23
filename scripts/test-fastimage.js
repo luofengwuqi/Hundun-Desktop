@@ -1,0 +1,1101 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
+const { app, BrowserWindow, ipcMain, nativeImage } = require('electron')
+const { PDFDocument, PDFString, StandardFonts, degrees } = require('pdf-lib')
+const { PluginManager } = require('../src/main/plugin-manager')
+const { registerFastImageIPC } = require('../src/main/fast-image-ipc')
+const { FastImageService } = require('../src/main/fast-image-service')
+const { registerImportIPC } = require('../src/main/plugin-import')
+const { registerSoundSettingsIPC } = require('../src/main/sound-settings')
+
+async function until(label, predicate) {
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await delay(40)
+  }
+  throw new Error(`Timed out: ${label}`)
+}
+
+async function untilPreferencesHydrated(evaluate) {
+  await until('editor preferences hydrated', async () => {
+    const state = await evaluate(`(async () => {
+      const stored = await window.hundun.storage.get('editorSettings')
+      const pen = stored?.tools?.pen
+      const swatches = [...document.querySelectorAll('.swatch')]
+      return {
+        expectedColor: pen?.color ?? 0,
+        expectedWidth: pen?.width ?? 3,
+        color: swatches.findIndex(button => button.getAttribute('aria-pressed') === 'true'),
+        width: Number(document.querySelector('#thicknessSlider')?.value ?? 0)
+      }
+    })()`)
+    return state.expectedColor === state.color && state.expectedWidth === state.width
+  })
+}
+
+function png(color, height = 360) {
+  const width = 180
+  const bitmap = Buffer.alloc(width * height * 4)
+  for (let offset = 0; offset < bitmap.length; offset += 4) {
+    bitmap.writeUInt32LE(color, offset)
+  }
+  return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG()
+}
+
+async function verifyRecovery(root, original) {
+  const file = path.join(root, 'recover.png')
+  const storage = path.join(root, 'store')
+  const update = png(0xffff22aa)
+  await fs.writeFile(file, original)
+  const first = new FastImageService(storage)
+  const opened = await first.open(1, file)
+  const history = { actions: [{ kind: 'move-pixels', page: 0, dx: 2, dy: 1 }], cursor: 1 }
+  await first.stage(1, opened.id, 1, history)
+  assert.deepEqual(await fs.readFile(file), original)
+  const second = new FastImageService(storage)
+  const recovered = await second.open(2, file)
+  assert.deepEqual(recovered.history, history)
+  assert.equal(recovered.revision, 1)
+  assert.equal(recovered.savedRevision, 0)
+  await second.write(2, recovered.id, 1, update)
+  assert.deepEqual(await fs.readFile(file), update)
+  const reopened = await first.open(3, file)
+  assert.deepEqual(reopened.bytes, original)
+  assert.equal(reopened.savedRevision, 1)
+  await first.stage(3, reopened.id, 2, { ...history, cursor: 0 })
+  await fs.writeFile(file, png(0xff354278))
+  await assert.rejects(first.write(3, reopened.id, 2, original), { code: 'SOURCE_CHANGED' })
+  console.log('PASS recovery, original replacement, and concurrent file protection')
+}
+
+function editScript(steps, page = 0) {
+  return `(() => {
+    const send = (type, horizontal, vertical, shiftKey = false) => {
+      const canvas = document.querySelector('.page[data-page="${page}"] canvas')
+      const box = canvas.getBoundingClientRect()
+      const event = new PointerEvent(type, {
+        pointerId: 1, button: 0, bubbles: true, cancelable: true, shiftKey,
+        clientX: box.left + horizontal * box.width / canvas.width,
+        clientY: box.top + vertical * box.height / canvas.height
+      })
+      canvas.dispatchEvent(event)
+    }
+    for (const [type, x, y, shiftKey] of ${JSON.stringify(steps)}) send(type, x, y, shiftKey)
+    return true
+  })()`
+}
+
+async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCalls) {
+  const evaluate = async (source) => {
+    try {
+      return await window.webContents.executeJavaScript(source, true)
+    } catch (error) {
+      throw new Error(`Renderer evaluation failed: ${source}`, { cause: error })
+    }
+  }
+  const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const pixel = (horizontal, vertical) => evaluate(`Array.from(document.querySelector('.page[data-page="0"] canvas').getContext('2d').getImageData(${horizontal}, ${vertical}, 1, 1).data)`)
+  const pixelsAt = (points) => evaluate(`(() => {
+    const context = document.querySelector('.page[data-page="0"] canvas').getContext('2d')
+    return ${JSON.stringify(points)}.map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data))
+  })()`)
+  const paletteColors = () => evaluate(`[...document.querySelectorAll('.swatch')].map(button =>
+    button.classList.contains('empty') ? null : button.style.getPropertyValue('--swatch')
+  )`)
+  const waitPage = (count) => until('visible page', () => evaluate(
+    `document.querySelectorAll('.page').length === ${count} && document.querySelector('.page canvas')?.width > 1`
+  ))
+  const edit = (from, to, mid, shift = false, page = 0) => evaluate(editScript([
+    ['pointerdown', ...from, shift], ...(mid ? [['pointermove', ...mid, shift]] : []), ['pointerup', ...to, shift]
+  ], page))
+  const saved = (file, before) => until('write to original', async () => !(await fs.readFile(file)).equals(before))
+  const savedIdle = () => until('autosave idle', () => evaluate(
+    `document.querySelector('#saveStatus').textContent === fastImageText('saved')`
+  ))
+
+  const homeChrome = await evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('#footerButtons .footer-btn')]
+    return {
+      ids: buttons.map(button => button.id),
+      round: buttons.every(button => {
+        const rect = button.getBoundingClientRect()
+        return rect.width === 40 && rect.height === 40 && getComputedStyle(button).borderRadius === '50%'
+      }),
+      footerHeight: document.querySelector('#homeFooter').getBoundingClientRect().height,
+      count: document.querySelector('#fileCount').textContent,
+      expectedCount: fastImageText('footerFiles', { count: 0 })
+    }
+  })()`)
+  assert.deepEqual(homeChrome.ids, ['openBtn', 'trashBtn', 'folderBtn', 'refreshBtn'])
+  assert.equal(homeChrome.round, true)
+  assert.equal(homeChrome.footerHeight, 50)
+  assert.equal(homeChrome.count, homeChrome.expectedCount)
+
+  assert.equal(await evaluate('document.querySelectorAll(".tool").length'), 5)
+  assert.equal(await evaluate(`['#f ff', '25, 25 ，25', '( 128，4, 9 )', '256, 0, 0'].map(FastImageModel.parseColor).join('|')`),
+    '#ffffff|#191919|#800409|')
+  const snapped = await evaluate(`(() => {
+    const page = { width: 180, height: 360 }
+    const start = [90, 180]
+    const edgeStart = [10, 10]
+    const { snapLineEnd } = FastImageModel
+    const angle = (from, to) => Number((Math.atan2(to[1] - from[1], to[0] - from[0]) * 180 / Math.PI).toFixed(6))
+    const endpoints = [[150, 188], [140, 153], [55, 150], [65, 230], [98, 215], [88, 130]]
+    const edgeEnd = snapLineEnd(edgeStart, [31, 0], page)
+    return {
+      angles: endpoints.map(end => angle(start, snapLineEnd(start, end, page))),
+      dot: snapLineEnd(start, start, page),
+      edgeAngle: angle(edgeStart, edgeEnd),
+      reachesTop: Math.abs(edgeEnd[1]) < 1e-6
+    }
+  })()`)
+  assert.deepEqual(snapped, {
+    angles: [0, -30, -135, 120, 75, -90],
+    dot: [90, 180],
+    edgeAngle: -30,
+    reachesTop: true
+  })
+  await click('#themeToggle')
+  const lightChrome = await evaluate(`(() => {
+    const color = (selector, property = 'color', pseudo = null) =>
+      getComputedStyle(document.querySelector(selector), pseudo)[property]
+    return [
+      document.body.classList.contains('light-mode'),
+      color('.logo'),
+      color('.logo', 'textShadow'),
+      color('.theme-toggle', 'backgroundColor', '::before'),
+      color('.search'),
+      color('.empty-icon'),
+      color('#openBtn .btn-icon'),
+      color('#refreshBtn .btn-icon')
+    ]
+  })()`)
+  assert.deepEqual(lightChrome, [
+    true,
+    'rgb(195, 39, 43)',
+    'rgb(195, 39, 43) 0px 0px 10px',
+    'rgb(195, 39, 43)',
+    'rgb(195, 39, 43)',
+    'rgb(195, 39, 43)',
+    'rgb(195, 39, 43)',
+    'rgb(195, 39, 43)'
+  ])
+  chooseFile(files.image)
+  const beforePng = await fs.readFile(files.image)
+  await click('#openBtn')
+  await waitPage(1)
+  const libraryImage = path.join(libraryDir, path.basename(files.image))
+  await assert.rejects(fs.access(files.image))
+  assert.ok(await fs.stat(libraryImage))
+  const editorLayout = await evaluate(`(() => {
+    const rect = selector => document.querySelector(selector).getBoundingClientRect()
+    const tools = rect('#tools')
+    const thickness = rect('#thicknessRegion')
+    const palette = rect('#paletteRegion')
+    const hint = rect('#editorHint')
+    const label = rect('.thickness-label')
+    const slider = rect('#thicknessSlider')
+    const output = rect('#thicknessValue')
+    const center = innerWidth / 2
+    return {
+      horizontal: tools.right <= thickness.left + 1 && thickness.right <= palette.left + 1,
+      center: Math.abs((thickness.left + thickness.width / 2) - center) <= 1 &&
+        Math.abs((hint.left + hint.width / 2) - center) <= 1 &&
+        Math.abs(((label.left + output.right) / 2) - center) <= 1,
+      sliderInside: slider.left >= thickness.left && slider.right <= thickness.right,
+      hintAlign: getComputedStyle(document.querySelector('#editorHint')).textAlign,
+      visible: !document.querySelector('#thicknessControl').hidden,
+      width: document.querySelector('#thicknessSlider').value,
+      value: document.querySelector('#thicknessValue').textContent
+    }
+  })()`)
+  assert.deepEqual(editorLayout, {
+    horizontal: true,
+    center: true,
+    sliderInside: true,
+    hintAlign: 'center',
+    visible: true,
+    width: '3',
+    value: '3px'
+  })
+  const toolbar = await evaluate(`(async () => {
+    const buttons = [...document.querySelectorAll('#tools .tool')]
+    const bounds = buttons.map(button => button.getBoundingClientRect())
+    const images = buttons.map(button => {
+      const mask = getComputedStyle(button, '::before').webkitMaskImage
+      const image = new Image()
+      image.src = mask.slice(5, -2)
+      return image.decode()
+    })
+    await Promise.all(images)
+    return {
+      row: bounds.every((rect, index) => rect.top === bounds[0].top &&
+        (!index || rect.left >= bounds[index - 1].right)),
+      round: buttons.every((button, index) => bounds[index].width > 0 &&
+        bounds[index].width === bounds[index].height && getComputedStyle(button).borderRadius === '50%'),
+      labels: buttons.every(button => !button.textContent && button.title === fastImageText(button.dataset.tool) &&
+        button.getAttribute('aria-label') === button.title)
+    }
+  })()`)
+  assert.deepEqual(toolbar, { row: true, round: true, labels: true })
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.tool[aria-pressed="true"]')).color`), 'rgb(195, 39, 43)')
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.viewport')).borderTopColor`), 'rgb(195, 39, 43)')
+  assert.deepEqual(await paletteColors(), [
+    '#ff0000', '#0000ff', '#008000', '#000000', '#ffffff', '#fff8e8', '#0a0a0a', ...Array(9).fill(null)
+  ])
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.swatch:nth-child(5)')).display`), 'none')
+  await key('Tab', { ctrlKey: true })
+  assert.equal(await evaluate(`document.activeElement.id`), 'tools')
+  await key('s')
+  assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'pen')
+  await key('d')
+  assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'highlighter')
+  assert.deepEqual(await paletteColors(), ['#ffff00', '#00bfff', ...Array(14).fill(null)])
+  assert.equal(await evaluate(`document.querySelector('.swatch[aria-pressed="true"]').title === fastImageText('fluorescentYellow')`), true)
+  assert.equal(await evaluate(`document.querySelector('.swatch:nth-child(2)').title === fastImageText('fluorescentBlue')`), true)
+  assert.deepEqual(await evaluate(`({
+    width: document.querySelector('#thicknessSlider').value,
+    value: document.querySelector('#thicknessValue').textContent
+  })`), { width: '14', value: '14px' })
+  await key('Tab', { ctrlKey: true })
+  assert.deepEqual(await evaluate(`({
+    active: document.activeElement.id,
+    region: document.querySelector('#thicknessRegion').classList.contains('region-active'),
+    hint: document.querySelector('#editorHint').textContent === fastImageText('thicknessKeys'),
+    paletteOpen: document.querySelector('#paletteToggle').getAttribute('aria-expanded')
+  })`), { active: 'thicknessSlider', region: true, hint: true, paletteOpen: 'false' })
+  await key('s')
+  await key('ArrowDown')
+  assert.equal(await evaluate(`document.querySelector('#thicknessSlider').value`), '14')
+  await key('a')
+  assert.equal(await evaluate(`document.querySelector('#thicknessSlider').value`), '13')
+  await key('ArrowLeft')
+  assert.equal(await evaluate(`document.querySelector('#thicknessSlider').value`), '12')
+  await key('d')
+  assert.equal(await evaluate(`document.querySelector('#thicknessSlider').value`), '13')
+  await key('ArrowRight')
+  assert.equal(await evaluate(`document.querySelector('#thicknessSlider').value`), '14')
+  await key('Tab', { ctrlKey: true })
+  assert.equal(await evaluate(`document.activeElement.id`), 'paletteRegion')
+  assert.equal(await evaluate(`document.querySelector('#paletteToggle').getAttribute('aria-expanded')`), 'true')
+  await key('Tab', { ctrlKey: true })
+  assert.equal(await evaluate(`document.activeElement.id`), 'viewport')
+  await key('Tab', { ctrlKey: true, shiftKey: true })
+  assert.equal(await evaluate(`document.activeElement.id`), 'paletteRegion')
+  await key('Tab', { ctrlKey: true, shiftKey: true })
+  assert.deepEqual(await evaluate(`({
+    active: document.activeElement.id,
+    region: document.querySelector('#thicknessRegion').classList.contains('region-active'),
+    hint: document.querySelector('#editorHint').textContent === fastImageText('thicknessKeys')
+  })`), { active: 'thicknessSlider', region: true, hint: true })
+  await key('Tab', { ctrlKey: true })
+  assert.equal(await evaluate(`document.querySelector('#paletteToggle').getAttribute('aria-expanded')`), 'true')
+  assert.equal(await evaluate(`(() => {
+    const bounds = document.querySelector('#paletteToggle').getBoundingClientRect()
+    return document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2).id
+  })()`), 'paletteToggle')
+  await key('d')
+  await key('d')
+  await key('d')
+  await key('Enter')
+  await evaluate(`(() => {
+    document.querySelector('#colorInput').value = '#f 00'
+    document.querySelector('#colorForm').requestSubmit()
+  })()`)
+  const highlighterPalette = await evaluate(`(() => {
+    const swatches = [...document.querySelectorAll('.swatch')]
+    return {
+      selected: swatches.findIndex(button => button.getAttribute('aria-pressed') === 'true'),
+      changed: swatches[3].style.getPropertyValue('--swatch'),
+      label: swatches[3].title,
+      width: document.querySelector('#thicknessSlider').value
+    }
+  })()`)
+  assert.deepEqual(highlighterPalette, {
+    selected: 3,
+    changed: '#ff0000',
+    label: '#ff0000',
+    width: '14'
+  })
+  await click('[data-tool="pen"]')
+  const penIndependent = await evaluate(`(() => {
+    const swatches = [...document.querySelectorAll('.swatch')]
+    return {
+      selected: swatches.findIndex(button => button.getAttribute('aria-pressed') === 'true'),
+      slot: swatches[3].style.getPropertyValue('--swatch'),
+      width: document.querySelector('#thicknessSlider').value
+    }
+  })()`)
+  assert.deepEqual(penIndependent, { selected: 0, slot: '#000000', width: '3' })
+  await evaluate(editScript([
+    ['pointerdown', 20, 20, true], ['pointermove', 55, 40, true], ['pointermove', 90, 28, true]
+  ]))
+  await until('pen preview snaps to horizontal', async () => (await pixel(55, 20))[1] === 0)
+  assert.deepEqual(await pixel(55, 24), [255, 255, 255, 255])
+  await evaluate(editScript([['pointerup', 90, 28, true]]))
+  await saved(libraryImage, beforePng)
+  const savedBitmap = nativeImage.createFromBuffer(await fs.readFile(libraryImage)).toBitmap()
+  assert.equal(savedBitmap.readUInt32LE((20 * 180 + 55) * 4), 0xffff0000)
+  assert.equal(savedBitmap.readUInt32LE((24 * 180 + 55) * 4), 0xffffffff)
+  assert.deepEqual(await pixel(55, 40), [255, 255, 255, 255])
+  await click('[data-tool="highlighter"]')
+  await click('.swatch:nth-child(1)')
+  await edit([105, 45], [127, 45])
+  await until('yellow highlighter blends with white', async () => {
+    const [red, green, blue] = await pixel(115, 45)
+    return red === 255 && green === 255 && Math.abs(blue - 166) <= 2
+  })
+  await click('.swatch:nth-child(2)')
+  await evaluate(editScript([['pointerdown', 171, 20], ['pointerup', 131, 121, true]]))
+  await until('blue highlighter snaps to mirrored 75 degrees', async () => {
+    const [red, green, blue] = await pixel(149, 100)
+    return Math.abs(red - 166) <= 2 && Math.abs(green - 233) <= 2 && blue === 255
+  })
+  assert.deepEqual(await pixel(139, 100), [255, 255, 255, 255])
+  await click('[data-tool="pen"]')
+  await evaluate(`(() => {
+    const slider = document.querySelector('#thicknessSlider')
+    slider.value = '9'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await edit([20, 300], [80, 300], [50, 320])
+  await until('pen thickness applied to a freehand stroke', async () => {
+    const [core, outside] = await pixelsAt([[50, 323], [50, 300]])
+    return core[0] === 255 && core[1] === 0 && outside[0] === 255 && outside[1] === 255
+  })
+  await evaluate(`(() => {
+    const slider = document.querySelector('#thicknessSlider')
+    slider.value = '3'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  console.log('PASS toolbar, thickness, palettes, Shift angle snapping, freehand strokes, and PNG autosave')
+
+  await click('#backBtn')
+  await until('recent files', () => evaluate(`!document.querySelector('#home').hidden && !!document.querySelector('.file-card')`))
+  await click('#folderBtn')
+  await until('open library folder', () => Promise.resolve(openFolderCalls.length > 0))
+  assert.equal(openFolderCalls.at(-1), libraryDir)
+  await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'w', bubbles: true, cancelable: true
+  }))`)
+  const lightCard = await evaluate(`(() => {
+    const card = document.querySelector('.file-card.selected')
+    card.style.transition = 'none'
+    const surface = document.createElement('canvas')
+    const context = surface.getContext('2d', { willReadFrequently: true })
+    context.fillStyle = getComputedStyle(card).backgroundColor
+    context.fillRect(0, 0, 1, 1)
+    return [
+      getComputedStyle(card).borderTopColor,
+      getComputedStyle(card.querySelector('strong')).color,
+      Array.from(context.getImageData(0, 0, 1, 1).data)
+    ]
+  })()`)
+  assert.equal(lightCard[0], 'rgb(195, 39, 43)')
+  assert.equal(lightCard[1], 'rgb(195, 39, 43)')
+  const cardTint = lightCard[2]
+  assert.ok(cardTint[0] > cardTint[1] && cardTint[0] > cardTint[2])
+  await click('.file-card')
+  await waitPage(1)
+  await click('[data-tool="text"]')
+  assert.deepEqual(await paletteColors(), [
+    '#000000', '#ff0000', '#0000ff', '#ffffff', '#008000', '#fff8e8', '#0a0a0a', ...Array(9).fill(null)
+  ])
+  assert.equal(await evaluate(`document.querySelector('#thicknessControl').hidden`), true)
+  await key('Tab', { ctrlKey: true })
+  assert.equal(await evaluate(`document.activeElement.id`), 'paletteRegion')
+  assert.equal(await evaluate(`document.querySelector('#paletteToggle').getAttribute('aria-expanded')`), 'true')
+  await key('Tab', { ctrlKey: true, shiftKey: true })
+  assert.equal(await evaluate(`document.activeElement.id`), 'tools')
+  assert.equal(await evaluate(`document.querySelector('#paletteToggle').getAttribute('aria-expanded')`), 'false')
+  await click('[data-tool="annotations"]')
+  assert.equal(await evaluate(`document.querySelector('#thicknessControl').hidden`), true)
+  await click('[data-tool="pixels"]')
+  assert.equal(await evaluate(`document.querySelector('#thicknessControl').hidden`), true)
+  await click('[data-tool="pen"]')
+  assert.equal(await evaluate(`document.querySelector('#thicknessControl').hidden`), false)
+  assert.equal(await evaluate(`document.querySelector('#thicknessSlider').value`), '3')
+  await click('[data-tool="annotations"]')
+  await edit([50, 17], [60, 23])
+  await edit([55, 20], [55, 60])
+  await until('move whole reopened annotation', async () => (await pixel(25, 60))[1] === 0)
+  await key('z', { ctrlKey: true })
+  await until('undo annotation movement', async () => (await pixel(25, 20))[1] === 0)
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo annotation movement', async () => (await pixel(25, 60))[1] === 0)
+
+  await edit([48, 55], [62, 65])
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(true)))')
+  assert.equal(await evaluate(`!!document.querySelector('.selection:not([hidden])')`), true)
+  await savedIdle()
+  const beforeAnnotationDelete = await fs.readFile(libraryImage)
+  await key('Delete')
+  await until('Delete removes the whole selected annotation', async () =>
+    (await pixelsAt([[25, 60], [55, 60], [80, 60]])).every(([r, g, b, a]) =>
+      r === 255 && g === 255 && b === 255 && a === 255))
+  assert.equal(await evaluate(`document.querySelector('.selection').hidden`), true)
+  await until('annotation deletion autosaved', async () =>
+    !(await fs.readFile(libraryImage)).equals(beforeAnnotationDelete))
+  await key('z', { ctrlKey: true })
+  await until('undo annotation deletion', async () =>
+    (await pixelsAt([[25, 60], [55, 60], [80, 60]])).every(([r, g, b, a]) =>
+      r === 255 && g === 0 && b === 0 && a === 255))
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo annotation deletion', async () =>
+    (await pixelsAt([[25, 60], [55, 60], [80, 60]])).every(([r, g, b, a]) =>
+      r === 255 && g === 255 && b === 255 && a === 255))
+  await key('z', { ctrlKey: true })
+  await until('restore annotation for pixel selection', async () =>
+    (await pixelsAt([[25, 60], [55, 60], [80, 60]])).every(([r, g, b, a]) =>
+      r === 255 && g === 0 && b === 0 && a === 255))
+
+  await click('[data-tool="pixels"]')
+  await edit([46, 52], [66, 68])
+  await edit([55, 60], [55, 100])
+  await until('transparent PNG cutout', async () => (await pixel(55, 60))[3] === 0)
+  assert.deepEqual(await pixel(55, 100), [255, 0, 0, 255])
+  assert.deepEqual(await pixel(25, 60), [255, 0, 0, 255])
+  await click('[data-tool="annotations"]')
+  await edit([21, 55], [30, 64])
+  await edit([25, 60], [25, 85])
+  await until('move remaining parts of a cut annotation', async () => (await pixel(25, 85))[1] === 0)
+  assert.deepEqual(await pixel(55, 85), [255, 255, 255, 255])
+  assert.deepEqual(await pixel(55, 100), [255, 0, 0, 255])
+  await click('[data-tool="pen"]')
+  await edit([102, 150], [160, 211], undefined, true)
+  await until('diagonal pen stroke', async () => (await pixel(132, 180))[1] === 0)
+  await click('[data-tool="annotations"]')
+  await edit([110, 199], [118, 206])
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(true)))')
+  assert.equal(await evaluate(`!!document.querySelector('.selection:not([hidden])')`), false)
+
+  await click('[data-tool="pixels"]')
+  assert.equal(await evaluate(`document.querySelector('#thicknessControl').hidden`), true)
+  await edit([126, 173], [138, 187])
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(true)))')
+  assert.equal(await evaluate(`!!document.querySelector('.selection:not([hidden])')`), true)
+  assert.deepEqual(await pixel(132, 180), [255, 0, 0, 255])
+  await savedIdle()
+  const beforePixelDelete = await fs.readFile(libraryImage)
+  await key('Backspace')
+  await until('Backspace clears selected pixels and truncates crossing annotations', async () => {
+    const [inside, outside] = await pixelsAt([[132, 180], [110, 158]])
+    return inside[3] === 0 && outside[0] === 255 && outside[1] === 0 && outside[3] === 255
+  })
+  assert.equal(await evaluate(`document.querySelector('.selection').hidden`), true)
+  await until('pixel deletion autosaved', async () =>
+    !(await fs.readFile(libraryImage)).equals(beforePixelDelete))
+  await key('z', { ctrlKey: true })
+  await until('undo pixel deletion', async () => {
+    const [restored] = await pixelsAt([[132, 180]])
+    return restored[0] === 255 && restored[1] === 0 && restored[2] === 0 && restored[3] === 255
+  })
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo pixel deletion', async () => (await pixel(132, 180))[3] === 0)
+  await key('z', { ctrlKey: true })
+  await until('restore pixels for text editing', async () => (await pixel(132, 180))[3] === 255)
+  console.log('PASS annotation/pixel selection, Delete/Backspace removal, and undo/redo')
+
+  await click('[data-tool="text"]')
+  await edit([15, 130], [15, 130])
+  assert.equal(await evaluate(`document.querySelector('.text-box').style.color`), 'rgb(0, 0, 0)')
+  const grew = await evaluate(`(() => {
+    const box = document.querySelector('.text-box')
+    const before = parseFloat(box.style.fontSize)
+    box.value = 'FastImage'
+    box.dispatchEvent(new Event('input'))
+    box.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100 }))
+    return parseFloat(box.style.fontSize) > before
+  })()`)
+  assert.equal(grew, true)
+  await key('Tab', { ctrlKey: true })
+  assert.equal(await evaluate(`document.activeElement.className`), 'text-box')
+  await key('Enter', { ctrlKey: true })
+  assert.equal(await evaluate(`!!document.querySelector('.text-box')`), false)
+  await click('#backBtn')
+  await until('return to home', () => evaluate(`!document.querySelector('#home').hidden`))
+
+  const jpegBefore = await fs.readFile(files.jpeg)
+  await evaluate(`(() => {
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [{ path: ${JSON.stringify(files.jpeg)} }] } })
+    document.querySelector('#home').dispatchEvent(event)
+  })()`)
+  await waitPage(1)
+  const libraryJpeg = path.join(libraryDir, path.basename(files.jpeg))
+  await assert.rejects(fs.access(files.jpeg))
+  assert.ok(await fs.stat(libraryJpeg))
+  await key('s')
+  await until('long image scrolls down', () => evaluate(`document.querySelector('#viewport').scrollTop > 0`))
+  await key('w')
+  const zoomed = await evaluate(`(() => {
+    const canvas = document.querySelector('.page canvas')
+    const before = canvas.getBoundingClientRect().width
+    const position = canvas.getBoundingClientRect()
+    canvas.dispatchEvent(new WheelEvent('wheel', {
+      bubbles: true, cancelable: true, ctrlKey: true, deltaY: -100, clientX: position.left + 20, clientY: position.top + 20
+    }))
+    return canvas.getBoundingClientRect().width > before
+  })()`)
+  assert.equal(zoomed, true)
+  await click('[data-tool="pen"]')
+  await edit([25, 35], [90, 35])
+  await key('s', { ctrlKey: true })
+  await saved(libraryJpeg, jpegBefore)
+  assert.equal((await fs.readFile(libraryJpeg)).subarray(0, 2).toString('hex'), 'ffd8')
+  const jpegBeforeDelete = await fs.readFile(libraryJpeg)
+  await click('[data-tool="pixels"]')
+  await edit([30, 30], [50, 42])
+  await key('Delete')
+  await saved(libraryJpeg, jpegBeforeDelete)
+  const jpegBitmap = nativeImage.createFromBuffer(await fs.readFile(libraryJpeg)).toBitmap()
+  const jpegOffset = (35 * 180 + 40) * 4
+  assert.ok(jpegBitmap[jpegOffset] >= 250 && jpegBitmap[jpegOffset + 1] >= 250 && jpegBitmap[jpegOffset + 2] >= 250)
+  await click('#backBtn')
+  await until('return from JPEG', () => evaluate(`!document.querySelector('#home').hidden`))
+  await click('#themeToggle')
+  assert.equal(await evaluate(`document.body.classList.contains('light-mode')`), false)
+  console.log('PASS JPEG drop, long image movement, Ctrl+wheel zoom, text size, deletion fill, and manual save')
+
+  chooseFile(files.pdf)
+  let previousPdf = await fs.readFile(files.pdf)
+  await click('#openBtn')
+  await waitPage(2)
+  const libraryPdf = path.join(libraryDir, path.basename(files.pdf))
+  await assert.rejects(fs.access(files.pdf))
+  assert.ok(await fs.stat(libraryPdf))
+  await click('[data-tool="pen"]')
+  await edit([20, 20], [100, 20])
+  await saved(libraryPdf, previousPdf)
+  await evaluate(`document.querySelector('.page[data-page="1"]').scrollIntoView()`)
+  await until('rotated page rendered', () => evaluate(`document.querySelector('.page[data-page="1"] canvas').width > 1`))
+  previousPdf = await fs.readFile(libraryPdf)
+  await edit([20, 20], [100, 20], undefined, false, 1)
+  await saved(libraryPdf, previousPdf)
+  const inspectPdf = () => evaluate(`(async () => {
+    const paths = (await window.hundun.fastImage.pdfAssets()).data
+    const engine = await import(paths.engine)
+    const data = new Uint8Array(require('node:fs').readFileSync(${JSON.stringify(libraryPdf)}))
+    const loading = engine.getDocument({ data })
+    try {
+      const pdf = await loading.promise
+      const results = []
+      for (let index = 1; index <= pdf.numPages; index++) {
+        const page = await pdf.getPage(index)
+        const viewport = page.getViewport({ scale: 2 })
+        const canvas = document.createElement('canvas')
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+        const context = canvas.getContext('2d')
+        await page.render({ canvasContext: context, viewport }).promise
+        results.push({
+          text: (await page.getTextContent()).items.map(item => item.str).join(''),
+          urls: (await page.getAnnotations()).map(item => item.url),
+          size: [viewport.width, viewport.height],
+          pixel: Array.from(context.getImageData(70, 20, 1, 1).data)
+        })
+      }
+      return results
+    } finally {
+      await loading.destroy()
+    }
+  })()`)
+  const pages = await inspectPdf()
+  assert.deepEqual(pages.map(page => page.text), ['Original PDF page', 'Second PDF page'])
+  assert.deepEqual(pages[0].urls, ['https://example.com/'])
+  assert.deepEqual(pages.map(page => page.size), [[360, 760], [600, 300]])
+  assert.deepEqual(pages.map(page => page.pixel), [[255, 0, 0, 255], [255, 0, 0, 255]])
+  previousPdf = await fs.readFile(libraryPdf)
+  await evaluate(`document.querySelector('#viewport').scrollTo(0, 0)`)
+  await until('first PDF page re-rendered', () => evaluate(`document.querySelector('.page[data-page="0"] canvas').width > 1`))
+  await click('[data-tool="pixels"]')
+  await edit([12, 12], [45, 35])
+  await edit([20, 20], [70, 45])
+  await saved(libraryPdf, previousPdf)
+  const flattened = await inspectPdf()
+  assert.deepEqual(flattened[0].text, '')
+  assert.deepEqual(flattened[0].urls, [])
+  assert.deepEqual(flattened[0].size, pages[0].size)
+  assert.deepEqual(flattened[1], pages[1])
+  console.log('PASS PDF overlay preserves text, links, and rotated/cropped page placement; only the pixel-edited page is flattened')
+
+  await evaluate(`document.querySelector('.page[data-page="1"]').scrollIntoView()`)
+  await until('second PDF page ready for pixel deletion', () => evaluate(
+    `document.querySelector('.page[data-page="1"] canvas').width > 1`
+  ))
+  previousPdf = await fs.readFile(libraryPdf)
+  await click('[data-tool="pixels"]')
+  await edit([12, 12], [115, 35], undefined, false, 1)
+  await key('Delete')
+  await saved(libraryPdf, previousPdf)
+  const deletedPdf = await inspectPdf()
+  assert.deepEqual(deletedPdf[0], flattened[0])
+  assert.equal(deletedPdf[1].text, '')
+  assert.deepEqual(deletedPdf[1].urls, [])
+  assert.deepEqual(deletedPdf[1].size, pages[1].size)
+  assert.deepEqual(deletedPdf[1].pixel, [255, 255, 255, 255])
+  await evaluate(`document.querySelector('.page[data-page="0"]').scrollIntoView()`)
+  await until('first PDF page restored for text editing', () => evaluate(
+    `document.querySelector('.page[data-page="0"] canvas').width > 1`
+  ))
+  console.log('PASS PDF pixel deletion flattens only the edited page and writes back to the original PDF')
+
+  await click('[data-tool="text"]')
+  await edit([20, 180], [20, 180])
+  await evaluate(`document.querySelector('.text-box').value = 'Save on close'`)
+}
+
+async function verifyRendererCrash(manager, root, sourceFile, original, chooseFile) {
+  const libraryFile = path.join(root, 'plugins', 'fast-image', 'file', path.basename(sourceFile))
+  const window = await manager.startPlugin('fast-image')
+  const evaluate = source => window.webContents.executeJavaScript(source, true)
+  const editDir = path.join(root, 'plugins', 'fast-image')
+  chooseFile(sourceFile)
+  await evaluate(`document.querySelector('#openBtn').click()`)
+  const ready = `document.querySelector('.page canvas')?.width > 1`
+  await until('crash fixture opened', () => evaluate(ready))
+  await assert.rejects(fs.access(sourceFile))
+  await untilPreferencesHydrated(evaluate)
+  await evaluate(`document.querySelector('.swatch:nth-child(2)').click()`)
+  await evaluate(`window.hundun.fastImage.write = () => new Promise(() => {}); true`)
+  await evaluate(editScript([['pointerdown', 20, 40], ['pointerup', 110, 40]]))
+  const recent = JSON.parse(await fs.readFile(path.join(editDir, 'recent.json'), 'utf8'))
+  const { id } = recent.find(entry => entry.path === libraryFile)
+  const statePath = path.join(editDir, 'edits', id, 'state.json')
+  await until('edit recovery record written', async () => {
+    const state = await fs.readFile(statePath, 'utf8').then(JSON.parse, () => null)
+    return state?.revision === 1 && state.savedRevision === 0
+  })
+  assert.deepEqual(await fs.readFile(libraryFile), original)
+  window.webContents.forcefullyCrashRenderer()
+  await until('crashed renderer window closes', () => window.isDestroyed())
+
+  chooseFile(libraryFile)
+  const restarted = await manager.startPlugin('fast-image')
+  await restarted.webContents.executeJavaScript(`document.querySelector('#openBtn').click()`, true)
+  await until('recovery flush after reopening', async () => !(await fs.readFile(libraryFile)).equals(original))
+  const pixel = nativeImage.createFromBuffer(await fs.readFile(libraryFile)).toBitmap().readUInt32LE((40 * 180 + 55) * 4)
+  assert.equal(pixel, 0xff0000ff)
+  restarted.close()
+  await until('reopened window closes', () => restarted.isDestroyed())
+  console.log('PASS forced renderer crash preserves pending edits and writes them to the same file on reopen')
+}
+
+async function verifyToolPreferences(manager, root) {
+  const legacyPalette = [
+    '#ffffff', '#000000', '#ff0000', '#0000ff', '#008000', '#fff8e8', '#0a0a0a', ...Array(9).fill(null)
+  ]
+  const penPalette = legacyPalette.slice()
+  penPalette[8] = '#123456'
+  const highlighterPalette = legacyPalette.slice()
+  highlighterPalette[4] = '#f8a'
+  manager.database.set('fast-image', 'editorSettings', {
+    version: 1,
+    tools: {
+      pen: { palette: penPalette, color: 3, width: 6 },
+      highlighter: { palette: highlighterPalette, color: 1, width: 17 },
+      text: { palette: legacyPalette, color: 0 }
+    }
+  }, true)
+  const first = await manager.startPlugin('fast-image')
+  first.webContents.setBackgroundThrottling(false)
+  const setup = source => first.webContents.executeJavaScript(source, true)
+  await until('FastImage preference window ready', () => !first.webContents.isLoading())
+  await until('FastImage preference controls ready', () => setup(
+    `!!document.querySelector('[data-tool="pen"]') && !document.querySelector('#home').hidden`
+  ))
+  const readSettings = () => setup(`window.hundun.storage.get('editorSettings')`)
+  await until('legacy palette upgraded', async () => (await readSettings())?.version === 2)
+  await untilPreferencesHydrated(setup)
+  const { tools: migrated } = await readSettings()
+  assert.deepEqual(migrated.pen, {
+    palette: ['#ff0000', '#0000ff', '#008000', '#000000', '#ffffff', '#fff8e8', '#0a0a0a', null,
+      '#123456', ...Array(7).fill(null)],
+    color: 1,
+    width: 6
+  })
+  assert.deepEqual(migrated.highlighter, {
+    palette: ['#ffff00', '#00bfff', '#000000', null, '#ff88aa', ...Array(11).fill(null)],
+    color: 2,
+    width: 17
+  })
+  assert.equal(migrated.text.color, 0)
+  assert.equal(migrated.text.palette[0], '#000000')
+  await setup(`(() => {
+    const slider = document.querySelector('#thicknessSlider')
+    const swatches = () => [...document.querySelectorAll('.swatch')]
+    document.querySelector('[data-tool="pen"]').click()
+    slider.value = '7'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    swatches()[7].click()
+    swatches()[7].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    document.querySelector('#colorInput').value = '(25, 25, 25)'
+    document.querySelector('#colorForm').requestSubmit()
+    document.querySelector('[data-tool="highlighter"]').click()
+    slider.value = '19'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    swatches()[1].click()
+    document.querySelector('[data-tool="text"]').click()
+    swatches()[4].click()
+    document.querySelector('[data-tool="annotations"]').click()
+    swatches()[5].click()
+    return true
+  })()`)
+  await until('per-tool preferences stored', async () => {
+    const stored = await readSettings()
+    return stored?.tools?.pen?.width === 7 &&
+      stored.tools.pen.color === 7 &&
+      stored.tools.pen.palette?.[7] === '#191919' &&
+      stored.tools.highlighter?.width === 19 &&
+      stored.tools.highlighter?.color === 1 &&
+      stored.tools.highlighter?.palette?.[7] === null &&
+      stored.tools.text?.color === 4 &&
+      stored.tools.annotations?.color === 5 &&
+      stored.tools.pixels?.color === 0
+  })
+  const dataFile = path.join(root, 'hundundesktop-data', 'fast-image.json')
+  await until('per-tool preferences persisted to disk', async () => {
+    try {
+      const stored = JSON.parse(await fs.readFile(dataFile, 'utf8'))
+      return stored?.editorSettings?.tools?.pen?.width === 7 &&
+        stored.editorSettings.tools.pen.palette?.[7] === '#191919' &&
+        stored.editorSettings.tools.highlighter?.width === 19
+    } catch {
+      return false
+    }
+  })
+  first.close()
+  await until('preference setup window closed', () => first.isDestroyed())
+
+  const second = await manager.startPlugin('fast-image')
+  second.webContents.setBackgroundThrottling(false)
+  const check = source => second.webContents.executeJavaScript(source, true)
+  await until('restored preference window loaded', () => !second.webContents.isLoading())
+  await until('persisted tool preferences restored', () => check(
+    `document.querySelector('#thicknessSlider')?.value === '7'`
+  ))
+  const restored = await check(`(() => {
+    const swatches = () => [...document.querySelectorAll('.swatch')]
+    const read = () => ({
+      width: document.querySelector('#thicknessSlider').value,
+      hidden: document.querySelector('#thicknessControl').hidden,
+      selected: swatches().findIndex(button => button.getAttribute('aria-pressed') === 'true'),
+      slot5: swatches()[5].style.getPropertyValue('--swatch'),
+      slot7: swatches()[7].style.getPropertyValue('--swatch')
+    })
+    const states = {}
+    for (const tool of ['pen', 'highlighter', 'text', 'annotations', 'pixels']) {
+      document.querySelector('[data-tool="' + tool + '"]').click()
+      states[tool] = read()
+    }
+    return states
+  })()`)
+  assert.deepEqual(restored.pen, {
+    width: '7', hidden: false, selected: 7, slot5: '#fff8e8', slot7: '#191919'
+  })
+  assert.deepEqual(restored.highlighter, {
+    width: '19', hidden: false, selected: 1, slot5: 'var(--well)', slot7: 'var(--well)'
+  })
+  assert.equal(restored.text.hidden, true)
+  assert.equal(restored.text.selected, 4)
+  assert.equal(restored.annotations.hidden, true)
+  assert.equal(restored.annotations.selected, 5)
+  assert.equal(restored.pixels.hidden, true)
+  assert.equal(restored.pixels.selected, 0)
+  second.close()
+  await until('restored preference window closed', () => second.isDestroyed())
+  console.log('PASS legacy palette migration and per-tool preferences persist across FastImage windows')
+}
+
+async function verifyHomeOperations(manager, root) {
+  const libraryDir = path.join(root, 'plugins', 'fast-image', 'file')
+  const trashDir = path.join(libraryDir, '.trash')
+  const window = await manager.startPlugin('fast-image')
+  window.webContents.setBackgroundThrottling(false)
+  await until('FastImage home loaded for library operations', () => !window.webContents.isLoading())
+  const evaluate = source => window.webContents.executeJavaScript(source, true)
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const exists = async target => {
+    try { await fs.access(target); return true } catch { return false }
+  }
+  const focusCard = name => evaluate(`(() => {
+    const card = [...document.querySelectorAll('.file-card')]
+      .find(item => item.dataset.fileName === ${JSON.stringify(name)})
+    if (!card) return false
+    card.focus()
+    card.dispatchEvent(new FocusEvent('focus'))
+    return true
+  })()`)
+
+  await until('library files listed', () => evaluate(`!document.querySelector('#home').hidden &&
+    document.querySelectorAll('.file-card').length === 4`))
+
+  await evaluate(`document.querySelector('.file-card').focus()`)
+  await key('s')
+  await key('s')
+  assert.equal(await evaluate(`document.querySelector('.btn-focused')?.id`), 'openBtn')
+  await key('d')
+  assert.equal(await evaluate(`document.querySelector('.btn-focused')?.id`), 'trashBtn')
+  await key('a')
+  assert.equal(await evaluate(`document.querySelector('.btn-focused')?.id`), 'openBtn')
+  await key('w')
+  assert.equal(await evaluate(`document.activeElement?.classList.contains('file-card')`), true)
+  await key('w')
+  await key('w')
+  assert.equal(await evaluate(`document.activeElement?.id`), 'search')
+  await evaluate(`document.querySelector('#search').dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'ArrowDown', bubbles: true, cancelable: true
+  }))`)
+  assert.equal(await evaluate(`document.activeElement?.classList.contains('file-card')`), true)
+
+  assert.equal(await focusCard('原图.png'), true)
+  await key('m')
+  const renameState = await evaluate(`(() => {
+    const input = document.querySelector('.file-rename-input')
+    return input ? { value: input.value, start: input.selectionStart, end: input.selectionEnd } : null
+  })()`)
+  assert.equal(renameState.value, '原图.png')
+  assert.equal(renameState.start, 0)
+  assert.equal(renameState.end, '原图.png'.lastIndexOf('.'))
+  await evaluate(`(() => {
+    const input = document.querySelector('.file-rename-input')
+    input.value = '原图.jpg'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })()`)
+  await until('format mismatch rejected', () => evaluate(
+    `document.querySelector('#toast').textContent === fastImageText('renameFormat')`
+  ))
+  assert.equal(await exists(path.join(libraryDir, '原图.png')), true)
+  assert.equal(await exists(path.join(libraryDir, '原图.jpg')), false)
+
+  assert.equal(await focusCard('原图.png'), true)
+  await key('m')
+  await evaluate(`(() => {
+    const input = document.querySelector('.file-rename-input')
+    input.value = '首页改名.png'
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })()`)
+  await until('renamed card appears', () => evaluate(
+    `!!document.querySelector('.file-card[data-file-name="首页改名.png"]')`
+  ))
+  assert.equal(await exists(path.join(libraryDir, '首页改名.png')), true)
+  assert.equal(await exists(path.join(libraryDir, '原图.png')), false)
+
+  assert.equal(await focusCard('首页改名.png'), true)
+  await key('delete')
+  await until('file moved to trash', () => exists(path.join(trashDir, '首页改名.png')))
+  assert.equal(await evaluate(
+    `!!document.querySelector('.file-card[data-file-name="首页改名.png"]')`
+  ), false)
+  await click('#trashBtn')
+  await until('trash view shows deleted file', () => evaluate(
+    `!!document.querySelector('.file-card.is-deleted[data-file-name="首页改名.png"]')`
+  ))
+  assert.equal(await evaluate(`document.querySelector('#fileCount').textContent`),
+    await evaluate(`fastImageText('footerDeleted', { count: 1 })`))
+  await evaluate(`document.querySelector('.file-card.is-deleted[data-file-name="首页改名.png"]').click()`)
+  await until('file restored to library', () => exists(path.join(libraryDir, '首页改名.png')))
+  await until('trash view empty after restore', () => evaluate(`!document.querySelector('.file-card')`))
+  await click('#trashBtn')
+  await until('active library restored', () => evaluate(
+    `!!document.querySelector('.file-card[data-file-name="首页改名.png"]')`
+  ))
+
+  const beforeOrder = await evaluate(
+    `[...document.querySelectorAll('.file-card')].map(card => card.dataset.fileName)`
+  )
+  await evaluate(`(() => {
+    const cards = [...document.querySelectorAll('.file-card')]
+    const source = cards[0]
+    const target = cards[cards.length - 1]
+    const rect = target.getBoundingClientRect()
+    const transfer = new DataTransfer()
+    source.dispatchEvent(new DragEvent('dragstart', {
+      bubbles: true, cancelable: true, dataTransfer: transfer
+    }))
+    document.querySelector('#fileGrid').dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: transfer,
+      clientX: rect.left + rect.width * 0.75,
+      clientY: rect.top + rect.height / 2
+    }))
+  })()`)
+  const expectedOrder = [...beforeOrder.slice(1), beforeOrder[0]]
+  await until('card drag reorder persisted', () => evaluate(
+    `JSON.stringify([...document.querySelectorAll('.file-card')].map(card => card.dataset.fileName)) === ${
+      JSON.stringify(JSON.stringify(expectedOrder))}`
+  ))
+
+  assert.equal(await focusCard('照片.jpg'), true)
+  await key('delete')
+  await until('second file moved to trash', () => exists(path.join(trashDir, '照片.jpg')))
+  await click('#trashBtn')
+  await until('trash card visible before shred', () => evaluate(
+    `!!document.querySelector('.file-card.is-deleted[data-file-name="照片.jpg"]')`
+  ))
+  await click('#emptyTrashBtn')
+  await until('shred confirmation opened', () => evaluate(`document.querySelector('#confirmDialog').open`))
+  await click('#confirmOk')
+  await until('trash permanently emptied', async () =>
+    !(await exists(path.join(trashDir, '照片.jpg'))))
+  await until('trash view empty after shred', () => evaluate(`!document.querySelector('.file-card')`))
+  await click('#trashBtn')
+  await until('three active files remain', () => evaluate(
+    `document.querySelectorAll('.file-card').length === 3`
+  ))
+  await click('#refreshBtn')
+  await delay(120)
+  assert.equal(await evaluate(`document.querySelectorAll('.file-card').length`), 3)
+
+  window.close()
+  await until('home operations window closed', () => window.isDestroyed())
+  console.log('PASS footer keyboard navigation, rename selection/format guard, drag reorder, trash restore, and shred confirm')
+}
+
+async function verifyThemeAndTransition(manager) {
+  const launched = await manager.launchPluginWithTransition('fast-image', { theme: 'light' })
+  assert.equal(launched?.success, true)
+  const window = manager.getPluginWindow('fast-image')
+  await until('FastImage page loaded for theme handoff', () => !window.webContents.isLoading())
+  window.webContents.setBackgroundThrottling(false)
+  const evaluate = source => window.webContents.executeJavaScript(source, true)
+  await until('FastImage app root ready', () => evaluate(`!!document.querySelector('.fastimage-app')`))
+  await until('opening CRT finished', () => evaluate(
+    `!document.documentElement.classList.contains('hundun-crt-squashed') && document.querySelector('.fastimage-app').className === 'fastimage-app'`
+  ))
+
+  const initial = await evaluate(`(() => {
+    const root = document.querySelector('.fastimage-app')
+    return {
+      light: document.body.classList.contains('light-mode'),
+      hostTheme: window.hundun.host.initialTheme,
+      background: getComputedStyle(root).backgroundColor,
+      rootId: root.id
+    }
+  })()`)
+  assert.deepEqual(initial, {
+    light: true,
+    hostTheme: 'light',
+    background: 'rgb(255, 243, 214)',
+    rootId: 'app'
+  })
+
+  await manager.returnToParent('fast-image')
+  const closed = await evaluate(`(() => {
+    const root = document.querySelector('.fastimage-app')
+    const style = getComputedStyle(root)
+    return {
+      squashed: document.documentElement.classList.contains('hundun-crt-squashed'),
+      classes: root.className,
+      background: style.backgroundColor,
+      opacity: Number(style.opacity),
+      transform: style.transform
+    }
+  })()`)
+  assert.equal(closed.squashed, true)
+  assert.ok(closed.classes.includes('hundun-crt-off'))
+  assert.ok(!closed.classes.includes('hundun-crt-on'))
+  assert.equal(closed.background, 'rgb(255, 243, 214)')
+  assert.ok(closed.opacity < 0.05)
+  assert.notEqual(closed.transform, 'matrix(1, 0, 0, 1, 0, 0)')
+
+  const relaunched = await manager.launchPluginWithTransition('fast-image', { theme: 'dark' })
+  assert.equal(relaunched?.success, true)
+  await until('reused FastImage window restored after CRT on', () => evaluate(
+    `!document.documentElement.classList.contains('hundun-crt-squashed') && document.querySelector('.fastimage-app').className === 'fastimage-app'`
+  ))
+  const reopened = await evaluate(`({
+    light: document.body.classList.contains('light-mode'),
+    background: getComputedStyle(document.querySelector('.fastimage-app')).backgroundColor
+  })`)
+  assert.deepEqual(reopened, { light: false, background: 'rgb(20, 20, 20)' })
+  console.log('PASS parent theme handoff, CRT off collapse, and clean reused-window reopen')
+}
+
+let scratch
+fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
+  scratch = root
+  app.setPath('userData', root)
+  await app.whenReady()
+  registerSoundSettingsIPC()
+  const image = png(0xffffffff)
+  const files = {
+    image: path.join(root, '原图.png'), jpeg: path.join(root, '照片.jpg'), pdf: path.join(root, '原文件.pdf')
+  }
+  await verifyRecovery(root, image)
+  await fs.writeFile(files.image, image)
+  await fs.writeFile(files.jpeg, nativeImage.createFromBuffer(png(0xffffffff, 720)).toJPEG(95))
+  const pdf = await PDFDocument.create()
+  const font = await pdf.embedFont(StandardFonts.Helvetica)
+  const firstPage = pdf.addPage([180, 380])
+  firstPage.drawText('Original PDF page', { x: 20, y: 280, font, size: 12 })
+  firstPage.node.addAnnot(pdf.context.register(pdf.context.obj({
+    Type: 'Annot', Subtype: 'Link', Rect: [20, 280, 120, 292], Border: [0, 0, 0],
+    A: { Type: 'Action', S: 'URI', URI: PDFString.of('https://example.com/') }
+  })))
+  const secondPage = pdf.addPage([160, 310])
+  secondPage.setCropBox(5, 5, 150, 300)
+  secondPage.setRotation(degrees(90))
+  secondPage.drawText('Second PDF page', { x: 25, y: 200, font, size: 12 })
+  await fs.writeFile(files.pdf, await pdf.save())
+
+  const host = new BrowserWindow({ show: false, width: 800, height: 540 })
+  await host.loadURL('data:text/html,HundunDesktop')
+  const manager = new PluginManager(host)
+  const libraryDir = path.join(root, 'plugins', 'fast-image', 'file')
+  const openFolderCalls = []
+  const testApp = { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..'), getPath: () => root }
+  let picked
+  registerFastImageIPC({
+    app: testApp,
+    ipcMain, BrowserWindow,
+    shell: { openPath: async folder => { openFolderCalls.push(folder); return '' } },
+    getPluginId: contents => manager._getWindowPluginId(contents),
+    dialog: {
+      showOpenDialog: async () => ({
+        canceled: !picked,
+        filePaths: picked ? (Array.isArray(picked) ? picked : [picked]) : []
+      })
+    }
+  })
+  registerImportIPC({
+    app: testApp,
+    ipcMain,
+    getPluginId: contents => manager._getWindowPluginId(contents)
+  })
+  const window = await manager.startPlugin('fast-image')
+  assert.ok(window)
+  window.webContents.setBackgroundThrottling(false)
+  await until('FastImage entry loaded', () => !window.webContents.isLoading())
+  await verifyEditor(window, file => { picked = file }, files, libraryDir, openFolderCalls)
+  const libraryPdf = path.join(libraryDir, path.basename(files.pdf))
+  const pdfBeforeClose = await fs.readFile(libraryPdf)
+  window.close()
+  await until('native close completes after save', () => window.isDestroyed())
+  assert.notDeepEqual(await fs.readFile(libraryPdf), pdfBeforeClose)
+  console.log('PASS native window close commits and saves the active text box')
+  picked = path.join(root, 'crash.png')
+  const crashImage = png(0xff000000)
+  await fs.writeFile(picked, crashImage)
+  await verifyRendererCrash(manager, root, picked, crashImage, file => { picked = file })
+  await verifyToolPreferences(manager, root)
+  await verifyHomeOperations(manager, root)
+  await verifyThemeAndTransition(manager)
+  host.destroy()
+}).then(async () => {
+  await fs.rm(scratch, { recursive: true, force: true })
+  app.exit(0)
+}, async error => {
+  console.error(error)
+  if (scratch) await fs.rm(scratch, { recursive: true, force: true })
+  app.exit(1)
+})

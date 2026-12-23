@@ -76,6 +76,20 @@ app.whenReady().then(async () => {
     const again = await js('(async () => { await createDefaultFiles(); await loadFilesFromDisk(); return files.some(f => f.name === "快捷键操作指南.md") })()');
     check('1. 用户删掉后不会重新长出来 (只投一次)', again === false, String(again));
 
+    const selectedName = await js(`(async () => {
+      await window.hundun.fs.writeFile('draft.v2.txt', 'x');
+      await loadFilesFromDisk();
+      startRename(files.find(file => file.name === 'draft.v2.txt'));
+      const input = document.querySelector('.file-rename-input');
+      const selected = input.value.slice(input.selectionStart, input.selectionEnd);
+      input.setRangeText('renamed', input.selectionStart, input.selectionEnd);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      return selected;
+    })()`);
+    check('文件改名只选中主文件名', selectedName === 'draft.v2', selectedName);
+    check('替换选中文字后保留 .txt', await waitFor('files.some(file => file.name === "renamed.txt")') &&
+      fss.existsSync(path.join(DATA_ROOT, 'renamed.txt')));
+
     // ---------- 2. 文件夹改名 ----------
     await js('(async () => { await createFolder(); })()');
     await sleep(400);
@@ -94,6 +108,7 @@ app.whenReady().then(async () => {
       await new Promise(r => setTimeout(r, 150));
       const input = document.querySelector('.file-rename-input');
       if (!input) return 'no-input';
+      if (input.selectionStart !== 0 || input.selectionEnd !== input.value.length) return 'partially selected folder';
       input.value = '改名后的文件夹';
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
       await new Promise(r => setTimeout(r, 500));

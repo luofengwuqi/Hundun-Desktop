@@ -67,7 +67,8 @@
       nameEl.textContent = '';
       nameEl.appendChild(input);
       input.focus();
-      input.select();
+      const extensionStart = input.value.lastIndexOf('.');
+      input.setSelectionRange(0, extensionStart > 0 ? extensionStart : input.value.length);
 
       input.addEventListener('keydown', (e) => {
         e.stopPropagation();

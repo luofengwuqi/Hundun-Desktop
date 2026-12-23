@@ -2,7 +2,7 @@
 
 ## 环境要求
 
-- Node.js >= 18（推荐 20 LTS）
+- Node.js >= 20.16（推荐 22 或 24 LTS）
 - npm >= 9
 - Windows 10+ 或主流 Linux 发行版
 
@@ -60,7 +60,7 @@ HundunDesktop/
 │   ├── main/        # 主进程：窗口、IPC、插件与镜像管理、安装器
 │   ├── renderer/    # Vue 3 母程序：卡带货架、设置、i18n、音效
 │   └── shared/      # 插件加载器与 PluginSDK
-├── plugins/         # 内置子程序：calculator / fast-txt / task / fast-cmd
+├── plugins/         # 内置子程序：fast-txt / fast-image / music / task / fast-cmd / calculator
 ├── scripts/         # 构建补丁与回归测试
 ├── sounds/          # 音效资源
 ├── docs/            # 开发文档（本文件也在这里）
@@ -81,6 +81,28 @@ HundunDesktop/
 - 点击卡带选中，再按 Enter 或再次点击将其插入插槽并启动
 - 底部 `+` 安装 `.zip` 插件，`⚙` 打开设置，镜像按钮开启第二个母窗口
 - 设置页的插件列表支持实时运行状态、拖拽排序、移除与恢复
+
+### FastImage
+
+从卡带货架启动 FastImage，选择、拖入或从最近列表打开 PDF、JPG/JPEG、PNG。FastImage 将所有内容当作图片处理，PDF 会先渲染成连续滚动的页面。
+
+- 水笔、荧光笔和文本框用于添加批注。用批注选择框框住任意一段笔迹即可移动或整条删除批注；像素选择框可连同底图移动或删除框内像素，并裁断范围内的批注。移动或删除的区域在 PNG 中变透明，在 JPEG 和 PDF 中填白。
+- 编辑页底部居中显示当前笔类的粗细滑块，可用 `Ctrl+Tab` 聚焦后以 `A/←` 调细、`D/→` 调粗；每个工具分别保存自己的色板，水笔和荧光笔另各存一份粗细，重开窗口后仍会恢复。
+- PDF 普通批注保留原有文字与链接。移动或删除底图像素后，对应页面以图片写回原 PDF。
+- 完成编辑后自动写回原文件。进程异常退出时，重新打开同一文件即可补写已记录但尚未写回的操作。若文件已在外部修改，FastImage 会保留本机编辑记录并提示冲突。
+
+| 编辑页操作 | 快捷键 |
+| --- | --- |
+| 在画面、工具栏、粗细滑块和色板间切换 | `Ctrl+Tab` / `Ctrl+Shift+Tab`（无粗细工具自动跳过；编辑文本框时暂停切换） |
+| 滚动画面或移动放大后的画面 | `W/A/S/D` 或方向键 |
+| 切换工具 | `A/D` |
+| 调整当前笔类粗细 | `Ctrl+Tab` 切到粗细区域后，`A/←` 变细、`D/→` 变粗 |
+| 在展开的 4×4 色板中选色 | `W/A/S/D`，按 `Enter` 覆盖当前色位（如 `#fff` 或 `(25, 25, 25)`） |
+| 删除选中的批注或像素 | `Delete` / `Backspace`（批注整条移除，像素选区可截断批注） |
+| 缩放画面或调整当前文本框字号 | `Ctrl+滚轮` |
+| 用水笔或荧光笔画定角直线 | `Shift` + 拖动，吸附到相对水平最近的 0°、30°、45°、60°、75° 或 90° |
+| 确认当前文本框 | `Ctrl+Enter` |
+| 撤销、重做、手动保存 | `Ctrl+Z`、`Ctrl+Shift+Z` / `Ctrl+Y`、`Ctrl+S` |
 
 ## 开发子程序
 
@@ -120,6 +142,7 @@ HundunDesktop/
 npx electron --no-sandbox scripts/test-mirror.js
 npx electron --no-sandbox scripts/test-window-lifecycle.js
 npx electron --no-sandbox scripts/test-plugin-uninstall.js
+npx electron --no-sandbox scripts/test-fastimage.js
 npx electron --no-sandbox scripts/test-task.js
 node scripts/test-platform-support.js
 ```

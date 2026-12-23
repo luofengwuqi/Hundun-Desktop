@@ -474,6 +474,62 @@ class PluginManager {
   }
 
   /**
+   * 规范化插件可继承的主题基底 (只下发官方黑/黄基底, 见决策55)
+   * @param {*} theme
+   * @returns {'dark'|'light'|null}
+   */
+  _normalizeTheme(theme) {
+    return theme === 'light' || theme === 'dark' ? theme : null
+  }
+
+  /**
+   * 母程序 → 子程序主动传递当前主题 (切换/复用时调用, 不依赖插件自己再查询)
+   * @param {BrowserWindow|null} win
+   * @param {*} theme
+   */
+  _sendPluginTheme(win, theme) {
+    const next = this._normalizeTheme(theme)
+    if (!next || !win || win.isDestroyed()) return
+    try {
+      if (win.webContents && !win.webContents.isDestroyed()) {
+        win.webContents.send('theme-changed', next)
+      }
+    } catch (error) {
+      console.warn('[PluginManager] send theme-changed failed:', error.message)
+    }
+  }
+
+  /**
+   * 清除插件窗口可能残留的 CRT 退场态 (直接复用隐藏窗口时用, 不经过过渡动画)
+   * 否则窗口会带着 .hundun-crt-off 的 forwards 透明度 0 被 show, 内容看不见。
+   * @param {BrowserWindow|null} win
+   * @returns {Promise<void>}
+   */
+  _resetPluginCrtState(win) {
+    if (!win || win.isDestroyed()) return Promise.resolve()
+    try {
+      if (!win.webContents || win.webContents.isDestroyed()) return Promise.resolve()
+      return win.webContents.executeJavaScript(`
+        (function () {
+          window.__hundunTransitionClosing = false
+          clearTimeout(window.__hundunCrtOnTimer)
+          document.documentElement.classList.remove('hundun-crt-squashed')
+          var root = document.querySelector('.fasttxt-app, .task-app, .music-app, .fastimage-app, .app')
+          if (!root) root = document.body
+          if (root) {
+            root.classList.remove('hundun-crt-on', 'hundun-crt-off')
+            root.style.transform = ''
+            root.style.filter = ''
+          }
+          return 0
+        })()
+      `).then(() => {}, () => {})
+    } catch (_) {
+      return Promise.resolve()
+    }
+  }
+
+  /**
    * 扫描所有可用插件
    * @returns {Array} 插件列表
    */
@@ -591,6 +647,8 @@ class PluginManager {
     // 新建窗口 → 走 additionalArguments (插件在自己的 init 里同步读到, 不存在事件时序竞争);
     // 复用已在运行的窗口 → 走 'plugin:open-file' 事件 (它早就过了启动期)。
     const openFilePath = options && typeof options.openFilePath === 'string' ? options.openFilePath : ''
+    const theme = this._normalizeTheme(options && options.theme)
+    const deferShow = Boolean(options && options.deferShow)
 
     // ========== 镜像互斥归属校验 (决策45 / 65) ==========
     // 该插件已被其他会话「真正占用」(可见或最小化) → 拒绝启动, 错误回到渲染进程弹提示
@@ -633,27 +691,33 @@ class PluginManager {
         if (existingWindow.isMinimized()) {
           existingWindow.restore()
         }
-        existingWindow.show()
-      // 重新出场: 解除停放 (决策65)
-      this.parkedPlugins.delete(pluginId)
-      // 重新应用置顶状态（show() 会重置 always-on-top）
-      if (this.pluginPinStates.get(pluginId)) {
-        existingWindow.setAlwaysOnTop(true, 'screen-saver')
+        // 切换回已停放的插件窗口时也主动下发母程序当前主题 (避免显示上一轮的旧主题)
+        this._sendPluginTheme(existingWindow, theme)
+        if (!deferShow) {
+          await this._resetPluginCrtState(existingWindow)
+          existingWindow.show()
+          // 重新应用置顶状态（show() 会重置 always-on-top）
+          if (this.pluginPinStates.get(pluginId)) {
+            existingWindow.setAlwaysOnTop(true, 'screen-saver')
+          }
+          existingWindow.focus()
+        }
+        // 重新出场: 解除停放 (决策65)
+        this.parkedPlugins.delete(pluginId)
+        // 从隐藏/最小化恢复 → 重新算作占用, 同步给其他母窗口 (决策65)
+        this._broadcastPluginState()
+        // 决策77/80: 复用已有窗口时, 只能靠事件把要打开的文件送进去
+        if (openFilePath) {
+          this._sendOpenFile(existingWindow, openFilePath)
+        }
+        return existingWindow
       }
-      existingWindow.focus()
-      // 从隐藏/最小化恢复 → 重新算作占用, 同步给其他母窗口 (决策65)
-      this._broadcastPluginState()
-      // 决策77/80: 复用已有窗口时, 只能靠事件把要打开的文件送进去
-      if (openFilePath) {
-        this._sendOpenFile(existingWindow, openFilePath)
-      }
-      return existingWindow
-    }
 
     // 如果已暂停，恢复
     if (plugin.state === PluginState.SUSPENDED && this.windows.has(pluginId)) {
-      this.resumePlugin(pluginId)
       const suspendedWindow = this.windows.get(pluginId)
+      this._sendPluginTheme(suspendedWindow, theme)
+      this.resumePlugin(pluginId, { show: !deferShow })
       if (openFilePath && suspendedWindow) {
         this._sendOpenFile(suspendedWindow, openFilePath)
       }
@@ -674,11 +738,19 @@ class PluginManager {
         backgroundColor: plugin.manifest.windowBackgroundColor || '#000000'
       }
 
-      // 决策77/80: 待打开文件 (绝对路径) 以启动参数注入 (plugin-preload 解析成 window.hundun.openFile)
+      // 决策77/80: 待打开文件 (绝对路径) 与母程序当前主题以启动参数注入,
+      // 插件在首帧渲染前就能同步读到 (避免先显示旧主题再闪一下)
+      const extraArguments = []
       if (openFilePath) {
+        extraArguments.push(OPEN_FILE_ARG_PREFIX + encodeURIComponent(openFilePath))
+      }
+      if (theme) {
+        extraArguments.push(`--hundun-theme=${theme}`)
+      }
+      if (extraArguments.length) {
         windowConfig.webPreferences = {
           ...windowConfig.webPreferences,
-          additionalArguments: [OPEN_FILE_ARG_PREFIX + encodeURIComponent(openFilePath)]
+          additionalArguments: extraArguments
         }
       }
       this._pendingOpenFileAuth = openFilePath || null
@@ -811,12 +883,6 @@ class PluginManager {
           html.hundun-crt-squashed body {
             overflow: hidden !important;
           }
-          .hundun-crt-off { animation: hundun-crt-off 200ms cubic-bezier(0.4, 0, 0.2, 1) forwards !important; }
-          @keyframes hundun-crt-off {
-            0%   { transform: scaleY(1); filter: brightness(1); opacity: 1; }
-            60%  { transform: scaleY(0.02); filter: brightness(3); opacity: 1; }
-            100% { transform: scaleY(0.004); filter: brightness(6); opacity: 0; }
-          }
           /* 进入时的 CRT 开机 (与退出对称): 页面从一条亮线纵向展开 */
           .hundun-crt-on { animation: hundun-crt-on 260ms cubic-bezier(0.2, 0, 0.4, 1) forwards !important; }
           @keyframes hundun-crt-on {
@@ -824,21 +890,33 @@ class PluginManager {
             45%  { transform: scaleY(0.03) scaleX(1); filter: brightness(2.4) saturate(0.8); }
             100% { transform: scaleY(1) scaleX(1); filter: brightness(1) saturate(1); }
           }
+          /* 关机规则放在开机之后: 即使两组 class 同时残留, 退场也以关机动画为准 */
+          .hundun-crt-off { animation: hundun-crt-off 200ms cubic-bezier(0.4, 0, 0.2, 1) forwards !important; }
+          @keyframes hundun-crt-off {
+            0%   { transform: scaleY(1); filter: brightness(1); opacity: 1; }
+            60%  { transform: scaleY(0.02); filter: brightness(3); opacity: 1; }
+            100% { transform: scaleY(0.004); filter: brightness(6); opacity: 0; }
+          }
         `)
         pluginWindow.webContents.executeJavaScript(`
           if (!window.__hundunCrtOffBound) {
             window.__hundunCrtOffBound = true
             try {
               require('electron').ipcRenderer.on('plugin:transition-enter', () => {
+                window.__hundunTransitionClosing = true
+                clearTimeout(window.__hundunCrtOnTimer)
                 document.documentElement.classList.add('hundun-crt-squashed')
                 const el = window.__hundunCrtRoot()
-                if (el) el.classList.add('hundun-crt-off')
+                if (el) {
+                  el.classList.remove('hundun-crt-on')
+                  el.classList.add('hundun-crt-off')
+                }
               })
             } catch (_) {}
           }
           // 插件根元素 (逐个尝试: querySelector 的选择器列表按文档顺序返回, body 会排在最前)
           window.__hundunCrtRoot = function () {
-            const sels = ['.fasttxt-app', '.task-app', '.music-app', '.app']
+            const sels = ['.fasttxt-app', '.task-app', '.music-app', '.fastimage-app', '.app']
             for (const s of sels) { const el = document.querySelector(s); if (el) return el }
             return document.body
           }
@@ -846,13 +924,16 @@ class PluginManager {
           window.__hundunCrtOn = function () {
             const el = window.__hundunCrtRoot()
             if (!el) return
+            window.__hundunTransitionClosing = false
+            clearTimeout(window.__hundunCrtOnTimer)
             el.style.transform = ''
             el.style.filter = ''
-            el.classList.remove('hundun-crt-on')
+            el.classList.remove('hundun-crt-on', 'hundun-crt-off')
             void el.offsetWidth
             el.classList.add('hundun-crt-on')
-            setTimeout(function () {
+            window.__hundunCrtOnTimer = setTimeout(function () {
               document.documentElement.classList.remove('hundun-crt-squashed')
+              el.classList.remove('hundun-crt-on')
             }, 280)
           }
           // 表达式末尾必须是可序列化值: 赋值表达式返回函数, Electron 克隆函数会报
@@ -866,6 +947,7 @@ class PluginManager {
           window.__PLUGIN_MANIFEST__ = ${JSON.stringify(plugin.manifest)};
           console.log('[Plugin] Injected plugin ID:', window.__PLUGIN_ID__);
         `)
+        this._sendPluginTheme(pluginWindow, theme)
       })
 
       // 存储窗口引用与归属会话
@@ -934,7 +1016,7 @@ class PluginManager {
       this.windows.get(pluginId).isVisible() && !this.windows.get(pluginId).isMinimized())
     let pluginWindow
     try {
-      pluginWindow = await this.startPlugin(pluginId, options, targetSession)
+      pluginWindow = await this.startPlugin(pluginId, { ...options, deferShow: !reuseWindow }, targetSession)
     } catch (e) {
       console.error(`[PluginManager] Failed to start plugin ${pluginId}:`, e)
       return { success: false, error: e.message }
@@ -976,6 +1058,9 @@ class PluginManager {
       // 两个窗口的交接发生在蒙版之下, 用户看不到硬切。
       // 非透明窗口 (macOS 等 setOpacity 不生效的平台) 退化为直接显示, 不影响功能。
       await this._fadeInPluginWindow(pluginWindow, targetBounds)
+    }
+    if (!pluginWindow.isDestroyed() && this.pluginPinStates.get(pluginId)) {
+      try { pluginWindow.setAlwaysOnTop(true, 'screen-saver') } catch (_) {}
     }
     pluginWindow.focus()
     
@@ -1099,15 +1184,22 @@ class PluginManager {
   _crtSquashJs () {
     return `
       (function () {
+        window.__hundunTransitionClosing = false
         document.documentElement.classList.add('hundun-crt-squashed')
+        clearTimeout(window.__hundunCrtOnTimer)
         var el = null
-        var sels = ['.fasttxt-app', '.task-app', '.music-app', '.app']
+        var sels = ['.fasttxt-app', '.task-app', '.music-app', '.fastimage-app', '.app']
         for (var i = 0; i < sels.length; i++) {
           el = document.querySelector(sels[i])
           if (el) break
         }
         if (!el) el = document.body
-        if (el) { el.style.transformOrigin = 'center center'; el.style.transform = 'scaleY(0.006) scaleX(0.4)'; el.style.filter = 'brightness(5) saturate(0.4)' }
+        if (el) {
+          el.classList.remove('hundun-crt-on', 'hundun-crt-off')
+          el.style.transformOrigin = 'center center'
+          el.style.transform = 'scaleY(0.006) scaleX(0.4)'
+          el.style.filter = 'brightness(5) saturate(0.4)'
+        }
         return 0
       })()
     `
@@ -1120,21 +1212,24 @@ class PluginManager {
   _crtExpandJs () {
     return `
       (function () {
+        if (window.__hundunTransitionClosing) return 0
         var el = null
-        var sels = ['.fasttxt-app', '.task-app', '.music-app', '.app']
+        var sels = ['.fasttxt-app', '.task-app', '.music-app', '.fastimage-app', '.app']
         for (var i = 0; i < sels.length; i++) {
           el = document.querySelector(sels[i])
           if (el) break
         }
         if (!el) el = document.body
         if (!el) return 0
+        clearTimeout(window.__hundunCrtOnTimer)
         el.style.transform = ''
         el.style.filter = ''
-        el.classList.remove('hundun-crt-on')
+        el.classList.remove('hundun-crt-on', 'hundun-crt-off')
         void el.offsetWidth
         el.classList.add('hundun-crt-on')
-        setTimeout(function () {
+        window.__hundunCrtOnTimer = setTimeout(function () {
           document.documentElement.classList.remove('hundun-crt-squashed')
+          el.classList.remove('hundun-crt-on')
         }, 280)
         return 0
       })()
@@ -1305,20 +1400,24 @@ class PluginManager {
    * 恢复插件（显示窗口）
    * @param {string} pluginId - 插件ID
    */
-  resumePlugin(pluginId) {
+  resumePlugin(pluginId, options = {}) {
     const plugin = this.plugins.get(pluginId)
     const pluginWindow = this.windows.get(pluginId)
+    const show = options.show !== false
     
     if (plugin && plugin.state === PluginState.SUSPENDED && pluginWindow && !pluginWindow.isDestroyed()) {
       // 互斥(会话内): 先藏本会话母程序再显示插件
       this._hideMainForPlugin(this.pluginOwner.get(pluginId))
       this.parkedPlugins.delete(pluginId) // 重新出场 (决策65)
-      pluginWindow.show()
-      // 重新应用置顶状态（show() 会重置 always-on-top）
-      if (this.pluginPinStates.get(pluginId)) {
-        pluginWindow.setAlwaysOnTop(true, 'screen-saver')
+      if (show) {
+        this._resetPluginCrtState(pluginWindow)
+        pluginWindow.show()
+        // 重新应用置顶状态（show() 会重置 always-on-top）
+        if (this.pluginPinStates.get(pluginId)) {
+          pluginWindow.setAlwaysOnTop(true, 'screen-saver')
+        }
+        pluginWindow.focus()
       }
-      pluginWindow.focus()
       plugin.state = PluginState.RUNNING
       this._emit('plugin-resumed', { pluginId })
       console.log(`[PluginManager] Plugin resumed: ${pluginId}`)

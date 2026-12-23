@@ -28,6 +28,15 @@ const initialOpenPath = (() => {
     return null
   }
 })()
+const THEME_ARG_PREFIX = '--hundun-theme='
+const initialTheme = (() => {
+  const arg = (process.argv || []).find(
+    (item) => typeof item === 'string' && item.startsWith(THEME_ARG_PREFIX)
+  )
+  if (!arg) return null
+  const value = arg.slice(THEME_ARG_PREFIX.length)
+  return value === 'light' || value === 'dark' ? value : null
+})()
 
 // 暴露插件 API 给插件窗口
 window.hundun = {
@@ -148,15 +157,17 @@ window.hundun = {
 
   // ========== 宿主 API ==========
   host: {
+    // 宿主在创建窗口时同步传入的母程序主题基底 ('dark' | 'light' | null)
+    initialTheme,
     returnToParent: async () => {
       return await ipcRenderer.invoke('plugin-manager:returnToParent')
     },
     getTheme: async () => {
       return new Promise((resolve) => {
-        ipcRenderer.send('theme:get-request')
         ipcRenderer.once('theme:get-response', (event, theme) => {
           resolve(theme)
         })
+        ipcRenderer.send('theme:get-request')
       })
     },
     onThemeChange: (callback) => {
@@ -312,6 +323,27 @@ window.hundun = {
     importFile: async (srcPath) => {
       return await ipcRenderer.invoke('music:importFile', srcPath)
     }
+  },
+
+  fastImage: {
+    library: () => ipcRenderer.invoke('fast-image:library'),
+    recent: () => ipcRenderer.invoke('fast-image:recent'),
+    openRecent: (id) => ipcRenderer.invoke('fast-image:open-recent', id),
+    open: (filePath) => ipcRenderer.invoke('fast-image:open', filePath),
+    pick: () => ipcRenderer.invoke('fast-image:pick'),
+    rename: (oldName, newName) => ipcRenderer.invoke('fast-image:rename', oldName, newName),
+    trash: (name) => ipcRenderer.invoke('fast-image:trash', name),
+    restore: (name) => ipcRenderer.invoke('fast-image:restore', name),
+    shred: (name) => ipcRenderer.invoke('fast-image:shred', name),
+    shredAll: () => ipcRenderer.invoke('fast-image:shred-all'),
+    reorder: (view, names) => ipcRenderer.invoke('fast-image:reorder', view, names),
+    openFolder: () => ipcRenderer.invoke('fast-image:open-folder'),
+    stage: (id, revision, history) => ipcRenderer.invoke('fast-image:stage', id, revision, history),
+    write: (id, revision, bytes) => ipcRenderer.invoke('fast-image:write', id, revision, bytes),
+    close: (id) => ipcRenderer.invoke('fast-image:close', id),
+    closeWindow: () => ipcRenderer.invoke('fast-image:close-window'),
+    onCloseRequest: (callback) => ipcRenderer.on('fast-image:close-request', () => callback()),
+    pdfAssets: () => ipcRenderer.invoke('fast-image:pdf-assets')
   },
 
   // ========== 通用文件导入 API (决策58: 与 music API 同构) ==========

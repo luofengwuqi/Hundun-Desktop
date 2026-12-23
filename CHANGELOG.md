@@ -1,6 +1,19 @@
 # HundunDesktop - 更新日志
 
-> 最后更新: 2026-12-15
+> 最后更新: 2026-12-23
+
+---
+
+## 2026-12-23（发行：2026.4.8）
+
+### feat: FastImage 图片 / PDF 批注编辑器 + FastTXT / FastCmd 改名选区修复 + 母子主题联动
+
+- [x] **新增 FastImage 卡带（默认排序第二，FastTXT 之后）**: 首页支持打开、拖入、最近列表进入 PDF / JPG / JPEG / PNG；拖入走主进程统一导入器移动到 `plugins/fast-image/file`。所有内容按图片处理，PDF 先以 pdfjs 渲染为可连续滚动的可见页面；编辑结果原位写回原文件（PDF 普通批注保留原有文字与链接，移动/删除底图像素后对应页面以图片写回原 PDF）。异常退出后重开同一文件可补写已记录的操作，外部修改冲突时保留本机编辑记录并提示
+- [x] **编辑页交互**: 底部横向图片工具栏（水笔 / 荧光笔 / 文本框 / 批注选择框 / 像素选择框，悬浮显示原文本）与可展开 4×4 色板；批注选择框整条选择批注，像素选择框连同底图移动/截断（PNG 透明、JPEG/PDF 填白）；居中笔类粗细滑块每工具独立保存粗细与色板并持久化；`Ctrl+Tab` 在画面 / 工具栏 / 粗细 / 色板间循环，`Shift` 绘制吸附 0°/30°/45°/60°/75°/90° 直线，`Delete` / `Backspace` 删除选区，`Ctrl+滚轮` 缩放或调字号，`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` 撤销重做，`Ctrl+S` 手动保存
+- [x] **默认色板与旧配置迁移**: 水笔默认红、蓝、绿、黑、白；荧光笔默认荧光黄 `#ffff00`、荧光蓝 `#00bfff`；文本框默认黑、红、蓝等；旧色板设置 v1→v2 自动迁移，自定义色位支持 `(25,25,25)` / `#fff` 等容错写法
+- [x] **FastTXT / FastCmd 文件改名**: 选中时不预选扩展名，只选中文件主名，同步到双插件
+- [x] **母子主题与视觉联动**: 切换母程序 → 子程序时主动传递深浅色状态，修复子程序关闭时变黑再打开的问题；浅色模式绿色改红色，插件头部统一默认字体
+- [x] **验证**: `scripts/test-fastimage.js` 11 组、`scripts/test-fasttxt-rename-guide.js`、`scripts/test-fastcmd-platform.js`、`npm run build`、`npm run check:main`、`npm run check:theme`、`git diff --check` 全通过；三平台安装包发布到 Gitee / GitHub
 
 ---
 
