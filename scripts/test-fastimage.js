@@ -3,8 +3,8 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
-const { app, BrowserWindow, ipcMain, nativeImage } = require('electron')
-const { PDFDocument, PDFString, StandardFonts, degrees } = require('pdf-lib')
+const { app, BrowserWindow, ipcMain, nativeImage, clipboard } = require('electron')
+const { PDFDocument, PDFString, StandardFonts, degrees, rgb } = require('pdf-lib')
 const { PluginManager } = require('../src/main/plugin-manager')
 const { registerFastImageIPC } = require('../src/main/fast-image-ipc')
 const { FastImageService } = require('../src/main/fast-image-service')
@@ -42,6 +42,18 @@ function png(color, height = 360) {
   const bitmap = Buffer.alloc(width * height * 4)
   for (let offset = 0; offset < bitmap.length; offset += 4) {
     bitmap.writeUInt32LE(color, offset)
+  }
+  return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG()
+}
+
+function layeredPng(width, height, background, blocks = []) {
+  const bitmap = Buffer.alloc(width * height * 4)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const block = blocks.find(item =>
+        x >= item.x && x < item.x + item.width && y >= item.y && y < item.y + item.height)
+      bitmap.writeUInt32LE(block ? block.color : background, (y * width + x) * 4)
+    }
   }
   return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG()
 }
@@ -85,6 +97,110 @@ function editScript(steps, page = 0) {
       canvas.dispatchEvent(event)
     }
     for (const [type, x, y, shiftKey] of ${JSON.stringify(steps)}) send(type, x, y, shiftKey)
+    return true
+  })()`
+}
+
+function selectionInfoScript() {
+  return `(() => {
+    const element = document.querySelector('.selection')
+    if (!element || element.hidden) return { hidden: true }
+    const canvas = element.parentElement.querySelector('canvas')
+    const canvasBox = canvas.getBoundingClientRect()
+    const scale = canvasBox.width / canvas.width
+    const style = element.style
+    const rotate = (style.transform || '').match(/rotate\\(([-0-9.]+)deg\\)/)
+    return {
+      hidden: false,
+      x: parseFloat(style.left) / scale,
+      y: parseFloat(style.top) / scale,
+      width: parseFloat(style.width) / scale,
+      height: parseFloat(style.height) / scale,
+      rotation: rotate ? parseFloat(rotate[1]) : 0,
+      scale
+    }
+  })()`
+}
+
+function dragSelectionHandleScript(corner, dx, dy) {
+  return `(() => {
+    const handle = document.querySelector('.selection-handle[data-corner="${corner}"]')
+    const box = handle.getBoundingClientRect()
+    const fire = (type, moveX, moveY) => handle.dispatchEvent(new PointerEvent(type, {
+      pointerId: 21, button: 0, bubbles: true, cancelable: true,
+      clientX: box.left + box.width / 2 + moveX,
+      clientY: box.top + box.height / 2 + moveY
+    }))
+    fire('pointerdown', 0, 0)
+    fire('pointermove', ${dx}, ${dy})
+    fire('pointerup', ${dx}, ${dy})
+  })()`
+}
+
+function rotateSelectionHandleScript(degrees, shiftKey = false) {
+  return `(() => {
+    const handle = document.querySelector('.selection-rotate')
+    const selection = document.querySelector('.selection')
+    const canvas = selection.parentElement.querySelector('canvas')
+    const scale = canvas.getBoundingClientRect().width / canvas.width
+    const handleBox = handle.getBoundingClientRect()
+    const selectionBox = selection.getBoundingClientRect()
+    const centerX = selectionBox.left + selectionBox.width / 2
+    const centerY = selectionBox.top + selectionBox.height / 2
+    const startX = handleBox.left + handleBox.width / 2
+    const startY = handleBox.top + handleBox.height / 2
+    const radius = Math.hypot(startX - centerX, startY - centerY)
+    const start = Math.atan2(startY - centerY, startX - centerX)
+    const end = start + ${degrees} * Math.PI / 180
+    const fire = (type, angle) => handle.dispatchEvent(new PointerEvent(type, {
+      pointerId: 31, button: 0, bubbles: true, cancelable: true, shiftKey: ${shiftKey},
+      clientX: centerX + Math.cos(angle) * radius,
+      clientY: centerY + Math.sin(angle) * radius
+    }))
+    fire('pointerdown', start)
+    fire('pointermove', end)
+    fire('pointerup', end)
+    return scale
+  })()`
+}
+
+function rotateTextHandleScript(degrees, shiftKey = false) {
+  return `(() => {
+    const handle = document.querySelector('.text-rotate')
+    const frame = document.querySelector('.text-frame')
+    const handleBox = handle.getBoundingClientRect()
+    const frameBox = frame.getBoundingClientRect()
+    const centerX = frameBox.left + frameBox.width / 2
+    const centerY = frameBox.top + frameBox.height / 2
+    const startX = handleBox.left + handleBox.width / 2
+    const startY = handleBox.top + handleBox.height / 2
+    const radius = Math.hypot(startX - centerX, startY - centerY)
+    const start = Math.atan2(startY - centerY, startX - centerX)
+    const end = start + ${degrees} * Math.PI / 180
+    const fire = (type, angle) => handle.dispatchEvent(new PointerEvent(type, {
+      pointerId: 32, button: 0, bubbles: true, cancelable: true, shiftKey: ${shiftKey},
+      clientX: centerX + Math.cos(angle) * radius,
+      clientY: centerY + Math.sin(angle) * radius
+    }))
+    fire('pointerdown', start)
+    fire('pointermove', end)
+    fire('pointerup', end)
+  })()`
+}
+
+function dropImageScript(base64, name, x, y, page = 0) {
+  return `(() => {
+    const canvas = document.querySelector('.page[data-page="${page}"] canvas')
+    const box = canvas.getBoundingClientRect()
+    const transfer = new DataTransfer()
+    const binary = atob(${JSON.stringify(base64)})
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
+    transfer.items.add(new File([bytes], ${JSON.stringify(name)}, { type: 'image/png' }))
+    canvas.dispatchEvent(new DragEvent('drop', {
+      dataTransfer: transfer, bubbles: true, cancelable: true,
+      clientX: box.left + ${x} * box.width / canvas.width,
+      clientY: box.top + ${y} * box.height / canvas.height
+    }))
     return true
   })()`
 }
@@ -138,7 +254,7 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   assert.equal(homeChrome.footerHeight, 50)
   assert.equal(homeChrome.count, homeChrome.expectedCount)
 
-  assert.equal(await evaluate('document.querySelectorAll(".tool").length'), 5)
+  assert.equal(await evaluate('document.querySelectorAll(".tool").length'), 6)
   assert.equal(await evaluate(`['#f ff', '25, 25 ，25', '( 128，4, 9 )', '256, 0, 0'].map(FastImageModel.parseColor).join('|')`),
     '#ffffff|#191919|#800409|')
   const snapped = await evaluate(`(() => {
@@ -227,8 +343,9 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   })
   const toolbar = await evaluate(`(async () => {
     const buttons = [...document.querySelectorAll('#tools .tool')]
-    const bounds = buttons.map(button => button.getBoundingClientRect())
-    const images = buttons.map(button => {
+    const visible = buttons.filter(button => getComputedStyle(button).visibility === 'visible')
+    const bounds = visible.map(button => button.getBoundingClientRect())
+    const images = buttons.filter(button => button.dataset.tool !== 'pageLength').map(button => {
       const mask = getComputedStyle(button, '::before').webkitMaskImage
       const image = new Image()
       image.src = mask.slice(5, -2)
@@ -238,22 +355,24 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
     return {
       row: bounds.every((rect, index) => rect.top === bounds[0].top &&
         (!index || rect.left >= bounds[index - 1].right)),
-      round: buttons.every((button, index) => bounds[index].width > 0 &&
-        bounds[index].width === bounds[index].height && getComputedStyle(button).borderRadius === '50%'),
+      count: [visible.length, buttons.length],
       labels: buttons.every(button => !button.textContent && button.title === fastImageText(button.dataset.tool) &&
         button.getAttribute('aria-label') === button.title)
     }
   })()`)
-  assert.deepEqual(toolbar, { row: true, round: true, labels: true })
+  assert.deepEqual(toolbar, { row: true, count: [4, 6], labels: true })
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.tool[aria-pressed="true"]')).color`), 'rgb(195, 39, 43)')
   assert.equal(await evaluate(`getComputedStyle(document.querySelector('.viewport')).borderTopColor`), 'rgb(195, 39, 43)')
   assert.deepEqual(await paletteColors(), [
     '#ff0000', '#0000ff', '#008000', '#000000', '#ffffff', '#fff8e8', '#0a0a0a', ...Array(9).fill(null)
   ])
-  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.swatch:nth-child(5)')).display`), 'none')
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('.swatch:nth-child(5)')).visibility`), 'hidden')
   await key('Tab', { ctrlKey: true })
   assert.equal(await evaluate(`document.activeElement.id`), 'tools')
+  assert.equal(await evaluate(`document.querySelector('#toolsToggle').getAttribute('aria-expanded')`), 'true')
   await key('s')
+  assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'pixels')
+  await key('w')
   assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'pen')
   await key('d')
   assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'highlighter')
@@ -574,11 +693,6 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   await click('[data-tool="pen"]')
   await edit([20, 20], [100, 20])
   await saved(libraryPdf, previousPdf)
-  await evaluate(`document.querySelector('.page[data-page="1"]').scrollIntoView()`)
-  await until('rotated page rendered', () => evaluate(`document.querySelector('.page[data-page="1"] canvas').width > 1`))
-  previousPdf = await fs.readFile(libraryPdf)
-  await edit([20, 20], [100, 20], undefined, false, 1)
-  await saved(libraryPdf, previousPdf)
   const inspectPdf = () => evaluate(`(async () => {
     const paths = (await window.hundun.fastImage.pdfAssets()).data
     const engine = await import(paths.engine)
@@ -607,9 +721,18 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
       await loading.destroy()
     }
   })()`)
+  const firstEdited = await inspectPdf()
+  assert.equal(firstEdited[0].text, '')
+  assert.deepEqual(firstEdited[0].urls, [])
+  assert.equal(firstEdited[1].text, 'Second PDF page')
+  await evaluate(`document.querySelector('.page[data-page="1"]').scrollIntoView()`)
+  await until('rotated page rendered', () => evaluate(`document.querySelector('.page[data-page="1"] canvas').width > 1`))
+  previousPdf = await fs.readFile(libraryPdf)
+  await edit([20, 20], [100, 20], undefined, false, 1)
+  await saved(libraryPdf, previousPdf)
   const pages = await inspectPdf()
-  assert.deepEqual(pages.map(page => page.text), ['Original PDF page', 'Second PDF page'])
-  assert.deepEqual(pages[0].urls, ['https://example.com/'])
+  assert.deepEqual(pages.map(page => page.text), ['', ''])
+  assert.deepEqual(pages.map(page => page.urls), [[], []])
   assert.deepEqual(pages.map(page => page.size), [[360, 760], [600, 300]])
   assert.deepEqual(pages.map(page => page.pixel), [[255, 0, 0, 255], [255, 0, 0, 255]])
   previousPdf = await fs.readFile(libraryPdf)
@@ -624,7 +747,7 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   assert.deepEqual(flattened[0].urls, [])
   assert.deepEqual(flattened[0].size, pages[0].size)
   assert.deepEqual(flattened[1], pages[1])
-  console.log('PASS PDF overlay preserves text, links, and rotated/cropped page placement; only the pixel-edited page is flattened')
+  console.log('PASS PDF modified pages flatten to images while untouched pages keep original PDF content')
 
   await evaluate(`document.querySelector('.page[data-page="1"]').scrollIntoView()`)
   await until('second PDF page ready for pixel deletion', () => evaluate(
@@ -1021,6 +1144,1006 @@ async function verifyThemeAndTransition(manager) {
   console.log('PASS parent theme handoff, CRT off collapse, and clean reused-window reopen')
 }
 
+async function verifyDrawersAndPageEditing(manager, root, chooseFile) {
+  const imagePath = path.join(root, 'page-edit.png')
+  const jpegPath = path.join(root, 'page-edit.jpg')
+  const pdfPath = path.join(root, 'page-edit.pdf')
+  await fs.writeFile(imagePath, png(0xffff0000, 120))
+  await fs.writeFile(jpegPath, nativeImage.createFromBuffer(png(0xffffffff)).toJPEG(95))
+  const originalPdf = await PDFDocument.create()
+  originalPdf.addPage([180, 200])
+  const rotated = originalPdf.addPage([120, 210])
+  rotated.setRotation(degrees(90))
+  rotated.setCropBox(10, 10, 100, 180)
+  rotated.drawRectangle({ x: 18, y: 30, width: 60, height: 60 })
+  await fs.writeFile(pdfPath, await originalPdf.save())
+  const libraryFile = file => path.join(root, 'plugins', 'fast-image', 'file', path.basename(file))
+  let window
+  const evaluate = source => window.webContents.executeJavaScript(source, true)
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const height = value => evaluate(`(() => {
+    const slider = document.getElementById('heightSlider')
+    slider.focus()
+    slider.value = ${JSON.stringify(String(value))}
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  const draw = (start, end, index = 0) => evaluate(editScript([
+    ['pointerdown', ...start], ['pointerup', ...end]
+  ], index))
+  const drag = (selector, dx, dy) => evaluate(`(() => {
+    const handle = document.querySelector(${JSON.stringify(selector)})
+    const bounds = handle.getBoundingClientRect()
+    for (const [type, moveX, moveY] of [['pointerdown', 0, 0], ['pointerup', ${dx}, ${dy}]]) {
+      handle.dispatchEvent(new PointerEvent(type, {
+        pointerId: 2, button: 0, bubbles: true, cancelable: true,
+        clientX: bounds.left + bounds.width / 2 + moveX, clientY: bounds.top + bounds.height / 2 + moveY
+      }))
+    }
+  })()`)
+  const start = async () => {
+    window = await manager.startPlugin('fast-image')
+    window.webContents.setBackgroundThrottling(false)
+    await until('page editing window loaded', () => !window.webContents.isLoading())
+  }
+  const open = async (file, imported = false) => {
+    if (imported) await click(`.file-card[data-file-name="${path.basename(file)}"]`)
+    else {
+      chooseFile(file)
+      await click('#openBtn')
+    }
+    await until('page rendered', () => evaluate(`document.querySelector('.page:not([hidden]) canvas')?.width > 1`))
+  }
+  const back = async () => {
+    await click('#backBtn')
+    await until('left page editor', () => evaluate(`!document.getElementById('home').hidden`))
+  }
+  const raster = async file => nativeImage.createFromBuffer(await fs.readFile(libraryFile(file)))
+  const waitHeight = (file, expected) =>
+    until(`original ${path.extname(file)} height ${expected}`, async () => (await raster(file)).getSize().height === expected)
+  const pdf = () => fs.readFile(libraryFile(pdfPath)).then(bytes => PDFDocument.load(bytes))
+
+  await start()
+  await open(imagePath)
+  await click('#toolsToggle')
+  await key('ArrowRight', { shiftKey: true })
+  assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool:nth-child(2)').dataset.tool`), 'pen')
+  assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool[aria-pressed="true"]').dataset.tool`), 'pen')
+  await click('#paletteToggle')
+  await click('.swatch:nth-child(5)')
+  const swatches = () => evaluate(`Array.from(document.querySelectorAll('.swatch'), item => item.style.getPropertyValue('--swatch'))`)
+  const before = await swatches()
+  const selected = await evaluate(`Array.from(document.querySelectorAll('.swatch')).findIndex(item => item.ariaPressed === 'true')`)
+  const color = before[selected]
+  await key('W', { shiftKey: true })
+  assert.equal((await swatches())[selected - 4], color)
+
+  await click('[data-tool="text"]')
+  await draw([20, 15], [105, 55])
+  const box = () => evaluate(`document.querySelector('.text-frame')?.style.cssText`)
+  const initial = await box()
+  await drag('.text-move', 8, 9)
+  assert.notEqual(await box(), initial)
+  await evaluate(`document.querySelector('.text-box').value = 'FastImage'`)
+  await draw([160, 90], [160, 90])
+  assert.equal(await box(), undefined)
+  await click('[data-tool="annotations"]')
+  await draw([28, 23], [116, 80])
+  await key('Enter')
+  assert.equal(await evaluate(`document.querySelector('.text-box').value`), 'FastImage')
+  const beforeResize = await box()
+  await drag('.text-resize', 15, 10)
+  assert.notEqual(await box(), beforeResize)
+  await click('.swatch:nth-child(2)')
+  assert.equal(await evaluate(`document.querySelector('.text-box').style.color`), 'rgb(255, 0, 0)')
+  const originalFont = await evaluate(`parseFloat(document.querySelector('.text-box').style.fontSize)`)
+  await evaluate(`document.querySelector('.text-box').value = 'Updated text'`)
+  await key('Enter', { ctrlKey: true })
+  const selectionRect = () => evaluate(`document.querySelector('.selection').style.cssText`)
+  const beforeScale = await selectionRect()
+  await drag('.selection-handle[data-corner="se"]', 15, 12)
+  await until('scaled text selection', async () => await selectionRect() !== beforeScale)
+  await key('Enter')
+  assert.equal(await evaluate(`document.querySelector('.text-box').value`), 'Updated text')
+  assert.ok(await evaluate(`parseFloat(document.querySelector('.text-box').style.fontSize)`) > originalFont)
+  await key('Escape')
+  await click('[data-tool="pixels"]')
+  await draw([5, 70], [28, 90])
+  await until('pixel scale handles visible', () => evaluate(`!document.querySelector('.selection').hidden`))
+  const beforePixelScale = await selectionRect()
+  await drag('.selection-handle[data-corner="se"]', 28, 22)
+  await until('scaled pixel selection', async () => await selectionRect() !== beforePixelScale)
+
+  await click('[data-tool="pageLength"]')
+  assert.equal(await evaluate(`Number(document.querySelector('#heightSlider').max)`), 255)
+  await height(70)
+  await waitHeight(imagePath, 70)
+  await height(80)
+  await waitHeight(imagePath, 80)
+  await evaluate(`document.querySelector('#viewport').focus()`)
+  await key('z', { ctrlKey: true })
+  await waitHeight(imagePath, 120)
+  await key('y', { ctrlKey: true })
+  await waitHeight(imagePath, 80)
+  window.close()
+  await until('page editing window closed', () => window.isDestroyed())
+  await start()
+  await open(imagePath, true)
+  assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool:nth-child(2)').dataset.tool`), 'pen')
+  assert.equal((await swatches())[selected - 4], color)
+  await click('[data-tool="pageLength"]')
+  await height(255)
+  await waitHeight(imagePath, 255)
+  const restored = (await raster(imagePath)).toBitmap()
+  assert.deepEqual([...restored.subarray(110 * 180 * 4, 110 * 180 * 4 + 4)], [0, 0, 255, 255])
+  assert.deepEqual([...restored.subarray(200 * 180 * 4, 200 * 180 * 4 + 4)], [255, 255, 255, 255])
+  await height(0)
+  assert.equal(await evaluate(`document.querySelector('#confirmDialog').open`), false)
+  assert.equal(await evaluate(`document.querySelector('#heightSlider').value`), '255')
+  await back()
+  await open(jpegPath)
+  await click('[data-tool="pageLength"]')
+  assert.equal(await evaluate(`Number(document.querySelector('#heightSlider').max)`), 720)
+  await height(390)
+  await waitHeight(jpegPath, 390)
+  await back()
+  await open(jpegPath, true)
+  await key('z', { ctrlKey: true })
+  await waitHeight(jpegPath, 360)
+  await back()
+
+  await open(pdfPath)
+  await click('[data-tool="pageLength"]')
+  await evaluate(`document.querySelector('.page[data-page="1"]').scrollIntoView()`)
+  await until('scroll updates focused page', () => evaluate(`document.querySelector('.focused-page')?.dataset.page === '1'`))
+  await height(100)
+  await until('rotated PDF page cropped along visual height', async () => {
+    const current = (await pdf()).getPage(1)
+    return current.getRotation().angle === 90 && current.getCropBox().width === 50 && current.getCropBox().height === 180
+  })
+  await height(0)
+  assert.equal(await evaluate(`document.querySelector('#confirmDialog').open`), true)
+  await click('#confirmCancel')
+  await until('restored height after cancelling deletion', () => evaluate(`(() => {
+    const slider = document.querySelector('#heightSlider')
+    return !slider.disabled && slider.value === '100'
+  })()`))
+  await height(0)
+  assert.equal(await evaluate(`document.querySelector('#confirmDialog').open`), true)
+  await click('#confirmOk')
+  await until('page removed from original PDF', async () => (await pdf()).getPageCount() === 1)
+  assert.equal(await evaluate(`document.querySelector('.focused-page').dataset.page`), '0')
+  await key('z', { ctrlKey: true })
+  await until('undo restored deleted PDF page', async () => (await pdf()).getPageCount() === 2)
+  await key('z', { ctrlKey: true })
+  await until('undo restored the full rotated PDF page', async () => (await pdf()).getPage(1).getCropBox().width === 100)
+  window.close()
+  await until('page editing window closed after saving PDF', () => window.isDestroyed())
+  console.log('PASS persistent drawer swaps, editable text, proportional selections, and live raster/PDF page operations')
+}
+
+async function verifyCrossPageEditing(manager, root, chooseFile) {
+  const pdfPath = path.join(root, 'cross-page.pdf')
+  const fixture = await PDFDocument.create()
+  const first = fixture.addPage([70, 90])
+  first.drawRectangle({ x: 10, y: 10, width: 25, height: 20, color: rgb(0, 0, 1) })
+  fixture.addPage([60, 80])
+  await fs.writeFile(pdfPath, await fixture.save())
+  const libraryFile = path.join(root, 'plugins', 'fast-image', 'file', 'cross-page.pdf')
+  const window = await manager.startPlugin('fast-image')
+  window.webContents.setBackgroundThrottling(false)
+  await until('cross-page window loaded', () => !window.webContents.isLoading())
+  const evaluate = source => window.webContents.executeJavaScript(source, true)
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const edit = (steps, page = 0) => evaluate(editScript(steps, page))
+  const savedIdle = () => until('cross-page autosave idle', () => evaluate(
+    `document.querySelector('#saveStatus').textContent === fastImageText('saved')`
+  ))
+  const waitPages = () => until('both cross-page PDF pages rendered', () => evaluate(`(() => {
+    const canvases = [...document.querySelectorAll('.page canvas')]
+    return canvases.length === 2 && canvases.every(canvas => canvas.width > 1)
+  })()`))
+  const selectSwatch = color => evaluate(`(() => {
+    const button = [...document.querySelectorAll('.swatch')]
+      .find(item => item.style.getPropertyValue('--swatch') === ${JSON.stringify(color)})
+    if (!button) return false
+    button.click()
+    return true
+  })()`)
+  const canvasInspect = queries => evaluate(`(() => {
+    const queries = ${JSON.stringify(queries)}
+    return queries.map(query => {
+      const canvas = document.querySelector('.page[data-page="' + query.page + '"] canvas')
+      const context = canvas.getContext('2d')
+      if (query.point) return Array.from(context.getImageData(query.point[0], query.point[1], 1, 1).data)
+      const [x, y, width, height] = query.rect
+      const data = context.getImageData(x, y, width, height).data
+      let dark = 0
+      for (let offset = 0; offset < data.length; offset += 4) {
+        if (data[offset + 3] > 100 && data[offset] < 100 && data[offset + 1] < 100 && data[offset + 2] < 100) dark++
+      }
+      return dark
+    })
+  })()`)
+  const pdfInspect = queries => evaluate(`(async () => {
+    const paths = (await window.hundun.fastImage.pdfAssets()).data
+    const engine = await import(paths.engine)
+    const data = new Uint8Array(require('node:fs').readFileSync(${JSON.stringify(libraryFile)}))
+    const loading = engine.getDocument({ data })
+    try {
+      const pdf = await loading.promise
+      const surfaces = new Map()
+      const queries = ${JSON.stringify(queries)}
+      const results = []
+      for (const query of queries) {
+        if (!surfaces.has(query.page)) {
+          const page = await pdf.getPage(query.page + 1)
+          const viewport = page.getViewport({ scale: 2 })
+          const surface = document.createElement('canvas')
+          surface.width = viewport.width
+          surface.height = viewport.height
+          const context = surface.getContext('2d')
+          await page.render({ canvasContext: context, viewport }).promise
+          surfaces.set(query.page, surface)
+        }
+        const context = surfaces.get(query.page).getContext('2d')
+        if (query.point) {
+          results.push(Array.from(context.getImageData(query.point[0], query.point[1], 1, 1).data))
+          continue
+        }
+        const [x, y, width, height] = query.rect
+        const pixels = context.getImageData(x, y, width, height).data
+        let dark = 0
+        for (let offset = 0; offset < pixels.length; offset += 4) {
+          if (pixels[offset + 3] > 100 && pixels[offset] < 100 && pixels[offset + 1] < 100 && pixels[offset + 2] < 100) dark++
+        }
+        results.push(dark)
+      }
+      return results
+    } finally {
+      await loading.destroy()
+    }
+  })()`)
+  const moveTextBox = (page, x, y) => evaluate(`(() => {
+    const frame = document.querySelector('.text-frame')
+    const fromCanvas = frame.closest('.page').querySelector('canvas')
+    const handle = frame.querySelector('.text-move')
+    const fromCanvasBox = fromCanvas.getBoundingClientRect()
+    const fromBox = frame.getBoundingClientRect()
+    const handleBox = handle.getBoundingClientRect()
+    const fromScale = fromCanvasBox.width / fromCanvas.width
+    const framePage = [(fromBox.left - fromCanvasBox.left) / fromScale, (fromBox.top - fromCanvasBox.top) / fromScale]
+    const handlePage = [
+      (handleBox.left + handleBox.width / 2 - fromCanvasBox.left) / fromScale,
+      (handleBox.top + handleBox.height / 2 - fromCanvasBox.top) / fromScale
+    ]
+    const targetCanvas = document.querySelector('.page[data-page="${page}"] canvas')
+    const targetBox = targetCanvas.getBoundingClientRect()
+    const targetScale = targetBox.width / targetCanvas.width
+    const targetHandle = [
+      ${x} + (handlePage[0] - framePage[0]),
+      ${y} + (handlePage[1] - framePage[1])
+    ]
+    const clientX = targetBox.left + targetHandle[0] * targetScale
+    const clientY = targetBox.top + targetHandle[1] * targetScale
+    const startX = handleBox.left + handleBox.width / 2
+    const startY = handleBox.top + handleBox.height / 2
+    const fire = (type, px, py) => handle.dispatchEvent(new PointerEvent(type, {
+      pointerId: 5, button: 0, bubbles: true, cancelable: true, clientX: px, clientY: py
+    }))
+    fire('pointerdown', startX, startY)
+    fire('pointermove', clientX, clientY)
+    fire('pointerup', clientX, clientY)
+    return {
+      page: frame.closest('.page').dataset.page,
+      left: frame.style.left,
+      top: frame.style.top
+    }
+  })()`)
+  const dragSelection = (fromPage, fromPoint, toPage, toPoint) => evaluate(`(() => {
+    const fromCanvas = document.querySelector('.page[data-page="${fromPage}"] canvas')
+    const toCanvas = document.querySelector('.page[data-page="${toPage}"] canvas')
+    const project = (canvas, point) => {
+      const box = canvas.getBoundingClientRect()
+      return [box.left + point[0] * box.width / canvas.width, box.top + point[1] * box.height / canvas.height]
+    }
+    const start = project(fromCanvas, ${JSON.stringify(fromPoint)})
+    const end = project(toCanvas, ${JSON.stringify(toPoint)})
+    const fire = (type, point) => fromCanvas.dispatchEvent(new PointerEvent(type, {
+      pointerId: 6, button: 0, bubbles: true, cancelable: true, clientX: point[0], clientY: point[1]
+    }))
+    fire('pointerdown', start)
+    fire('pointermove', end)
+    fire('pointerup', end)
+    return true
+  })()`)
+  const red = pixel => pixel[0] > 180 && pixel[1] < 80 && pixel[2] < 80 && pixel[3] > 100
+  const blue = pixel => pixel[2] > 180 && pixel[0] < 80 && pixel[1] < 80 && pixel[3] > 100
+  const white = pixel => pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240 && pixel[3] > 200
+
+  chooseFile(pdfPath)
+  await click('#openBtn')
+  await waitPages()
+
+  await click('[data-tool="text"]')
+  assert.equal(await selectSwatch('#000000'), true)
+  await edit([['pointerdown', 10, 10], ['pointerup', 100, 40]], 0)
+  await until('text frame created on first page', () => evaluate(
+    `!!document.querySelector('.page[data-page="0"] .text-frame')`
+  ))
+  const movedNewText = await moveTextBox(1, 10, 30)
+  assert.equal(movedNewText.page, '1')
+  assert.equal(await evaluate(`!!document.querySelector('.page[data-page="1"] .text-frame')`), true)
+  await evaluate(`document.querySelector('.text-box').value = 'Cross page'`)
+  await key('Enter', { ctrlKey: true })
+  await until('new text frame closed', () => evaluate(`!document.querySelector('.text-frame')`))
+  await savedIdle()
+  await until('new text appears on second page', async () => {
+    const [firstCount, secondCount] = await canvasInspect([
+      { page: 0, rect: [10, 10, 90, 30] },
+      { page: 1, rect: [10, 30, 90, 30] }
+    ])
+    return firstCount === 0 && secondCount > 0
+  })
+
+  await click('[data-tool="annotations"]')
+  await edit([['pointerdown', 10, 30], ['pointerup', 100, 60]], 1)
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(true)))')
+  assert.equal(await evaluate(`!document.querySelector('.selection').hidden`), true)
+  await key('Enter')
+  assert.equal(await evaluate(`document.querySelector('.text-box')?.value`), 'Cross page')
+  const movedExistingText = await moveTextBox(0, 10, 10)
+  assert.equal(movedExistingText.page, '0')
+  await evaluate(`document.querySelector('.text-box').value = 'Moved back'`)
+  await key('Enter', { ctrlKey: true })
+  await until('edited text committed back on first page', async () => {
+    const [firstCount, secondCount] = await canvasInspect([
+      { page: 0, rect: [10, 10, 90, 30] },
+      { page: 1, rect: [10, 30, 90, 30] }
+    ])
+    return firstCount > 0 && secondCount === 0
+  })
+  await savedIdle()
+  await key('z', { ctrlKey: true })
+  await until('undo returns text to second page', async () => {
+    const [firstCount, secondCount] = await canvasInspect([
+      { page: 0, rect: [10, 10, 90, 30] },
+      { page: 1, rect: [10, 30, 90, 30] }
+    ])
+    return firstCount === 0 && secondCount > 0
+  })
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo moves text back to first page', async () => {
+    const [firstCount, secondCount] = await canvasInspect([
+      { page: 0, rect: [10, 10, 90, 30] },
+      { page: 1, rect: [10, 30, 90, 30] }
+    ])
+    return firstCount > 0 && secondCount === 0
+  })
+  await savedIdle()
+  console.log('PASS cross-page text box move, existing text edit, and undo/redo')
+
+  await click('[data-tool="pen"]')
+  assert.equal(await selectSwatch('#ff0000'), true)
+  await edit([['pointerdown', 20, 70], ['pointerup', 80, 70]], 0)
+  await until('red pen stroke on first page', async () => {
+    const [pixel] = await canvasInspect([{ page: 0, point: [50, 70] }])
+    return red(pixel)
+  })
+  await savedIdle()
+
+  await click('[data-tool="annotations"]')
+  await edit([['pointerdown', 15, 62], ['pointerup', 85, 78]], 0)
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(true)))')
+  assert.equal(await evaluate(`!document.querySelector('.selection').hidden`), true)
+  await dragSelection(0, [50, 70], 1, [50, 30])
+  await until('annotation moved to second page', async () => {
+    const [source, target] = await canvasInspect([
+      { page: 0, point: [50, 70] },
+      { page: 1, point: [50, 30] }
+    ])
+    return !red(source) && red(target)
+  })
+  await savedIdle()
+  await key('z', { ctrlKey: true })
+  await until('undo returns annotation to first page', async () => {
+    const [source, target] = await canvasInspect([
+      { page: 0, point: [50, 70] },
+      { page: 1, point: [50, 30] }
+    ])
+    return red(source) && !red(target)
+  })
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo moves annotation back to second page', async () => {
+    const [source, target] = await canvasInspect([
+      { page: 0, point: [50, 70] },
+      { page: 1, point: [50, 30] }
+    ])
+    return !red(source) && red(target)
+  })
+  await savedIdle()
+  console.log('PASS cross-page annotation selection move and undo/redo')
+
+  await click('[data-tool="pixels"]')
+  assert.equal(blue((await canvasInspect([{ page: 0, point: [45, 140] }]))[0]), true)
+  await edit([['pointerdown', 15, 115], ['pointerup', 75, 165]], 0)
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => resolve(true)))')
+  assert.equal(await evaluate(`!document.querySelector('.selection').hidden`), true)
+  await dragSelection(0, [45, 140], 1, [50, 120])
+  await until('pixel selection moved to second page', async () => {
+    const [source, target] = await canvasInspect([
+      { page: 0, point: [45, 140] },
+      { page: 1, point: [50, 120] }
+    ])
+    return white(source) && blue(target)
+  })
+  await savedIdle()
+  await key('z', { ctrlKey: true })
+  await until('undo returns pixels to first page', async () => {
+    const [source, target] = await canvasInspect([
+      { page: 0, point: [45, 140] },
+      { page: 1, point: [50, 120] }
+    ])
+    return blue(source) && !blue(target)
+  })
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo moves pixels back to second page', async () => {
+    const [source, target] = await canvasInspect([
+      { page: 0, point: [45, 140] },
+      { page: 1, point: [50, 120] }
+    ])
+    return white(source) && blue(target)
+  })
+  await savedIdle()
+  console.log('PASS cross-page pixel selection move and undo/redo')
+
+  const pdfState = await pdfInspect([
+    { page: 0, rect: [10, 10, 90, 30] },
+    { page: 1, rect: [10, 30, 90, 30] },
+    { page: 0, point: [50, 70] },
+    { page: 1, point: [50, 30] },
+    { page: 0, point: [45, 140] },
+    { page: 1, point: [50, 120] }
+  ])
+  assert.ok(pdfState[0] > 0)
+  assert.equal(pdfState[1], 0)
+  assert.equal(red(pdfState[2]), false)
+  assert.equal(red(pdfState[3]), true)
+  assert.equal(white(pdfState[4]), true)
+  assert.equal(blue(pdfState[5]), true)
+  console.log('PASS cross-page edits written back to the original PDF')
+
+  await click('#backBtn')
+  await until('left cross-page editor', () => evaluate(`!document.getElementById('home').hidden`))
+  await click('.file-card[data-file-name="cross-page.pdf"]')
+  await waitPages()
+  const reopened = await canvasInspect([
+    { page: 0, rect: [10, 10, 90, 30] },
+    { page: 1, rect: [10, 30, 90, 30] },
+    { page: 0, point: [50, 70] },
+    { page: 1, point: [50, 30] },
+    { page: 0, point: [45, 140] },
+    { page: 1, point: [50, 120] }
+  ])
+  assert.ok(reopened[0] > 0)
+  assert.equal(reopened[1], 0)
+  assert.equal(red(reopened[2]), false)
+  assert.equal(red(reopened[3]), true)
+  assert.equal(white(reopened[4]), true)
+  assert.equal(blue(reopened[5]), true)
+  window.close()
+  await until('cross-page window closed', () => window.isDestroyed())
+  console.log('PASS cross-page edits persist after reopening the PDF')
+}
+
+async function verifyImageLayersAndRotation(manager, root, chooseFile) {
+  const basePath = path.join(root, 'layers.png')
+  const redPath = path.join(root, 'overlay-red.png')
+  const bluePath = path.join(root, 'overlay-blue.png')
+  const redBytes = layeredPng(80, 40, 0xffff0000)
+  const blueBytes = layeredPng(40, 20, 0xff0000ff)
+  await fs.writeFile(basePath, png(0xffffffff, 360))
+  await fs.writeFile(redPath, redBytes)
+  await fs.writeFile(bluePath, blueBytes)
+  const libraryDir = path.join(root, 'plugins', 'fast-image', 'file')
+  const libraryBase = path.join(libraryDir, 'layers.png')
+  let window
+  const evaluate = async source => {
+    try {
+      return await window.webContents.executeJavaScript(source, true)
+    } catch (error) {
+      throw new Error(`Renderer evaluation failed: ${source}`, { cause: error })
+    }
+  }
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const edit = (steps, page = 0) => evaluate(editScript(steps, page))
+  const pixelAt = (x, y, page = 0) => evaluate(`(() => {
+    const canvas = document.querySelector('.page[data-page="${page}"] canvas')
+    return Array.from(canvas.getContext('2d').getImageData(${x}, ${y}, 1, 1).data)
+  })()`)
+  const selectSwatch = color => evaluate(`(() => {
+    const button = [...document.querySelectorAll('.swatch')]
+      .find(item => item.style.getPropertyValue('--swatch') === ${JSON.stringify(color)})
+    if (!button) return false
+    button.click()
+    return true
+  })()`)
+  const selection = () => evaluate(selectionInfoScript())
+  const savedIdle = () => until('image layer autosave idle', () => evaluate(
+    `document.querySelector('#saveStatus').textContent === fastImageText('saved')`
+  ))
+  const isRed = pixel => pixel[0] > 180 && pixel[1] < 80 && pixel[2] < 80 && pixel[3] > 100
+  const isBlue = pixel => pixel[2] > 180 && pixel[0] < 80 && pixel[1] < 80 && pixel[3] > 100
+  const isGreen = pixel => pixel[1] > 60 && pixel[0] < 120 && pixel[2] < 120 && pixel[3] > 100
+  const isWhite = pixel => pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240 && pixel[3] > 200
+  const start = async () => {
+    window = await manager.startPlugin('fast-image')
+    window.webContents.setBackgroundThrottling(false)
+    await until('image layer window loaded', () => !window.webContents.isLoading())
+  }
+  const openCard = async name => {
+    await click(`.file-card[data-file-name="${name}"]`)
+    await until('image layer document rendered', () => evaluate(
+      `document.querySelector('.page:not([hidden]) canvas')?.width > 1`
+    ))
+  }
+
+  await start()
+  chooseFile(basePath)
+  await click('#openBtn')
+  await until('image layer document rendered', () => evaluate(`document.querySelector('.page canvas')?.width > 1`))
+
+  clipboard.writeImage(nativeImage.createFromBuffer(redBytes))
+  await evaluate(`document.body.focus(); document.querySelector('#viewport').focus(); true`)
+  window.webContents.paste()
+  await until('clipboard red image inserted', async () => {
+    const info = await selection()
+    return !info.hidden && isRed(await pixelAt(90, 180))
+  })
+  const pasted = await selection()
+  assert.deepEqual(
+    [pasted.x, pasted.y, pasted.width, pasted.height].map(value => Math.round(value)),
+    [50, 160, 80, 40]
+  )
+  assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'annotations')
+  await savedIdle()
+
+  clipboard.writeImage(nativeImage.createFromBuffer(blueBytes))
+  window.webContents.paste()
+  await until('image paste blocked by selection', () => evaluate(
+    `!document.querySelector('#toast').hidden &&
+      document.querySelector('#toast').textContent === fastImageText('selectionBlocksImage')`
+  ))
+  assert.equal(isRed(await pixelAt(90, 180)), true)
+  await key('Escape')
+  await until('selection cleared before drop', async () => (await selection()).hidden)
+
+  await evaluate(dropImageScript(blueBytes.toString('base64'), 'overlay-blue.png', 90, 180))
+  await until('dropped blue image inserted above red', async () => {
+    const info = await selection()
+    return !info.hidden && isBlue(await pixelAt(90, 180))
+  })
+  const dropped = await selection()
+  assert.deepEqual(
+    [dropped.x, dropped.y, dropped.width, dropped.height].map(value => Math.round(value)),
+    [70, 170, 40, 20]
+  )
+  await savedIdle()
+
+  await key('ArrowDown')
+  await until('blue image moved below red', async () => isRed(await pixelAt(90, 180)))
+  await key('ArrowUp')
+  await until('blue image moved above red', async () => isBlue(await pixelAt(90, 180)))
+  await key('ArrowDown')
+  await until('blue image moved below red again', async () => isRed(await pixelAt(90, 180)))
+  assert.equal(await key('w', { ctrlKey: true }), false)
+  await until('Ctrl+W moves selected image layer up', async () => isBlue(await pixelAt(90, 180)))
+  assert.equal(window.isDestroyed(), false)
+  await key('s', { ctrlKey: true })
+  await until('Ctrl+S moves selected image layer down', async () => isRed(await pixelAt(90, 180)))
+  await key('w', { ctrlKey: true })
+  await until('Ctrl+W restores top image layer', async () => isBlue(await pixelAt(90, 180)))
+  await savedIdle()
+
+  await evaluate(dragSelectionHandleScript('se', 20, 10))
+  await until('selected image scaled proportionally', async () => {
+    const info = await selection()
+    return Math.abs(info.width - 60) < 1 && Math.abs(info.height - 30) < 1
+  })
+  assert.equal(isWhite(await pixelAt(131, 191)), true)
+  await evaluate(rotateSelectionHandleScript(37))
+  await until('selected image rotated freely', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.rotation - 37) < 0.5
+  })
+  await until('rotated image reaches outside unrotated box', async () => isBlue(await pixelAt(131, 191)))
+  await evaluate(rotateSelectionHandleScript(20, true))
+  await until('Shift rotation snaps image to 15 degree steps', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.rotation - 60) < 0.5
+  })
+  await evaluate(`document.querySelector('.selection-rotate').dispatchEvent(
+    new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 })
+  )`)
+  await until('double-click resets selection rotation', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.rotation) < 0.5
+  })
+  await key('z', { ctrlKey: true })
+  await until('undo restores snapped rotation in one step', async () => isBlue(await pixelAt(113, 207)))
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo resets rotation in one step', async () => isWhite(await pixelAt(113, 207)))
+  await savedIdle()
+
+  await click('[data-tool="pen"]')
+  await evaluate(`(() => {
+    const slider = document.getElementById('thicknessSlider')
+    slider.value = '3'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  })()`)
+  assert.equal(await selectSwatch('#008000'), true)
+  await edit([['pointerdown', 40, 185], ['pointermove', 90, 185], ['pointerup', 140, 185]])
+  await until('green annotation stroke visible', async () => isGreen(await pixelAt(45, 185)))
+  await click('[data-tool="annotations"]')
+  await edit([['pointerdown', 35, 155], ['pointermove', 90, 180], ['pointerup', 145, 205]])
+  await until('annotation selection spans images and stroke', async () => {
+    const info = await selection()
+    return !info.hidden && info.width > 95 && Math.abs(info.height - 40) < 1
+  })
+  await edit([['pointerdown', 90, 180], ['pointermove', 90, 200], ['pointerup', 90, 220]])
+  await until('multi-layer selection moved together', async () =>
+    isBlue(await pixelAt(90, 235)) && isWhite(await pixelAt(90, 180)))
+  assert.equal(isGreen(await pixelAt(45, 225)), true)
+  await savedIdle()
+
+  await evaluate(dragSelectionHandleScript('se', 150, 60))
+  await until('multi-layer selection scaled proportionally', async () => {
+    const info = await selection()
+    return Math.abs(info.width - 141.5) < 1 && Math.abs(info.height - 55) < 1
+  })
+  await until('scaled blue image and green stroke visible', async () =>
+    isBlue(await pixelAt(123, 240)) && isGreen(await pixelAt(60, 234)))
+  assert.equal(isBlue(await pixelAt(161, 252)), true)
+  await evaluate(rotateSelectionHandleScript(20))
+  await until('multi-layer selection rotated away from old corner', async () =>
+    !isBlue(await pixelAt(161, 252)))
+  await key('z', { ctrlKey: true })
+  await until('undo restores multi-layer rotation', async () => isBlue(await pixelAt(161, 252)))
+  await savedIdle()
+
+  const saved = nativeImage.createFromBuffer(await fs.readFile(libraryBase)).toBitmap()
+  const bitmapPixel = (x, y) => [...saved.subarray((y * 180 + x) * 4, (y * 180 + x) * 4 + 4)]
+  assert.deepEqual(bitmapPixel(124, 240), [255, 0, 0, 255])
+  assert.ok(bitmapPixel(60, 234)[1] > 60)
+  window.close()
+  await until('image layer window closed', () => window.isDestroyed())
+
+  await start()
+  await openCard('layers.png')
+  await until('image layers persist after reopen', async () =>
+    isBlue(await pixelAt(123, 240)) && isGreen(await pixelAt(60, 234)) && isRed(await pixelAt(60, 210)))
+  await until('green stroke restored on top of red layer', async () => isGreen(await pixelAt(60, 234)))
+  window.close()
+  await until('image layer reopen window closed', () => window.isDestroyed())
+  console.log('PASS clipboard/drop image layers, z-order shortcuts, scale/rotate snap, multi-layer transforms, and reopen')
+}
+
+async function verifyTextAndPixelRotation(manager, root, chooseFile) {
+  const sourcePath = path.join(root, 'rotate-source.png')
+  await fs.writeFile(sourcePath, layeredPng(180, 360, 0xffffffff, [
+    { x: 40, y: 80, width: 60, height: 40, color: 0xffff0000 }
+  ]))
+  const libraryPath = path.join(root, 'plugins', 'fast-image', 'file', 'rotate-source.png')
+  const window = await manager.startPlugin('fast-image')
+  window.webContents.setBackgroundThrottling(false)
+  await until('rotation window loaded', () => !window.webContents.isLoading())
+  const evaluate = async source => {
+    try {
+      return await window.webContents.executeJavaScript(source, true)
+    } catch (error) {
+      throw new Error(`Renderer evaluation failed: ${source}`, { cause: error })
+    }
+  }
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const edit = steps => evaluate(editScript(steps))
+  const pixelAt = (x, y) => evaluate(`(() => {
+    const canvas = document.querySelector('.page canvas')
+    return Array.from(canvas.getContext('2d').getImageData(${x}, ${y}, 1, 1).data)
+  })()`)
+  const selection = () => evaluate(selectionInfoScript())
+  const textFrame = () => evaluate(`(() => {
+    const frame = document.querySelector('.text-frame')
+    if (!frame) return null
+    const rotate = (frame.style.transform || '').match(/rotate\\(([-0-9.]+)deg\\)/)
+    return {
+      value: frame.querySelector('.text-box')?.value,
+      rotation: rotate ? parseFloat(rotate[1]) : 0
+    }
+  })()`)
+  const savedIdle = () => until('rotation autosave idle', () => evaluate(
+    `document.querySelector('#saveStatus').textContent === fastImageText('saved')`
+  ))
+  const isRed = pixel => pixel[0] > 180 && pixel[1] < 80 && pixel[2] < 80 && pixel[3] > 100
+  const isWhite = pixel => pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240 && pixel[3] > 200
+
+  chooseFile(sourcePath)
+  await click('#openBtn')
+  await until('rotation document rendered', () => evaluate(`document.querySelector('.page canvas')?.width > 1`))
+
+  await click('[data-tool="text"]')
+  await edit([['pointerdown', 20, 270], ['pointerup', 100, 320]])
+  await until('text frame opened', () => evaluate(`!!document.querySelector('.text-box')`))
+  await evaluate(`document.querySelector('.text-box').value = 'Rotated text'`)
+  await evaluate(rotateTextHandleScript(45))
+  await until('text frame follows rotation', async () => {
+    const frame = await textFrame()
+    return frame && Math.abs(frame.rotation - 45) < 0.5
+  })
+  await key('Enter', { ctrlKey: true })
+  await until('rotated text committed', () => evaluate(`!document.querySelector('.text-frame')`))
+  await savedIdle()
+
+  await click('[data-tool="annotations"]')
+  await edit([['pointerdown', 5, 245], ['pointermove', 60, 295], ['pointerup', 115, 345]])
+  await until('rotated text selected', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.rotation - 45) < 0.5
+  })
+  await key('Enter')
+  await until('selected rotated text opens for editing', async () => {
+    const frame = await textFrame()
+    return frame?.value === 'Rotated text' && Math.abs(frame.rotation - 45) < 0.5
+  })
+  await evaluate(`document.querySelector('.text-box').value = 'Rotated edited'`)
+  await edit([['pointerdown', 160, 340], ['pointerup', 160, 340]])
+  await until('clicking outside confirms text edit', () => evaluate(`!document.querySelector('.text-frame')`))
+  await savedIdle()
+  await edit([['pointerdown', 5, 245], ['pointermove', 60, 295], ['pointerup', 115, 345]])
+  await until('updated rotated text selected', async () => !(await selection()).hidden)
+  await key('Enter')
+  await until('updated text keeps angle on re-edit', async () => {
+    const frame = await textFrame()
+    return frame?.value === 'Rotated edited' && Math.abs(frame.rotation - 45) < 0.5
+  })
+  await evaluate(`document.querySelector('.text-rotate').dispatchEvent(
+    new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 })
+  )`)
+  await until('text rotation handle double-click resets angle', async () => {
+    const frame = await textFrame()
+    return frame && Math.abs(frame.rotation) < 0.5
+  })
+  await key('Escape')
+  await until('cancelled text edit closes frame', () => evaluate(`!document.querySelector('.text-frame')`))
+  await key('Enter')
+  await until('cancelled reset keeps original text angle', async () => {
+    const frame = await textFrame()
+    return frame?.value === 'Rotated edited' && Math.abs(frame.rotation - 45) < 0.5
+  })
+  await key('Escape')
+  await key('Escape')
+  await until('selection cleared before pixel rotation', async () => (await selection()).hidden)
+
+  await click('[data-tool="pixels"]')
+  await edit([['pointerdown', 40, 80], ['pointermove', 70, 100], ['pointerup', 100, 120]])
+  await until('pixel selection ready for rotation', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.width - 60) < 1 && Math.abs(info.height - 40) < 1
+  })
+  assert.equal(isRed(await pixelAt(44, 100)), true)
+  await evaluate(rotateSelectionHandleScript(90))
+  await until('pixel selection rotated to axis-aligned bounds', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.width - 40) < 0.6 && Math.abs(info.height - 60) < 0.6 &&
+      Math.abs(info.rotation) < 0.5
+  })
+  assert.equal(isRed(await pixelAt(44, 100)), false)
+  assert.equal(isRed(await pixelAt(70, 75)), true)
+  assert.equal(isRed(await pixelAt(70, 100)), true)
+  await savedIdle()
+  const rotatedBitmap = nativeImage.createFromBuffer(await fs.readFile(libraryPath)).toBitmap()
+  const bitmapPixel = (x, y) => [...rotatedBitmap.subarray((y * 180 + x) * 4, (y * 180 + x) * 4 + 4)]
+  assert.equal(bitmapPixel(44, 100)[3], 0)
+  assert.deepEqual(bitmapPixel(70, 75), [0, 0, 255, 255])
+  await key('z', { ctrlKey: true })
+  await until('undo restores pre-rotation pixels', async () =>
+    isRed(await pixelAt(44, 100)) && isWhite(await pixelAt(70, 75)))
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo repeats pixel rotation', async () =>
+    !isRed(await pixelAt(44, 100)) && isRed(await pixelAt(70, 75)))
+  window.close()
+  await until('rotation window closed', () => window.isDestroyed())
+  console.log('PASS rotated text box keeps angle on edit, click-outside confirm, pixel rotation bounds, and undo/redo')
+}
+
+async function verifyPdfDualVersion(manager, root, chooseFile) {
+  const sourcePdf = path.join(root, 'dual.pdf')
+  const fixture = await PDFDocument.create()
+  const font = await fixture.embedFont(StandardFonts.Helvetica)
+  for (const [index, text, url] of [
+    [0, 'Layer page', 'https://example.com/one'],
+    [1, 'Untouched page', 'https://example.com/two']
+  ]) {
+    const page = fixture.addPage([180, 200])
+    page.drawText(text, { x: 16, y: 160, font, size: 12 })
+    page.node.addAnnot(fixture.context.register(fixture.context.obj({
+      Type: 'Annot', Subtype: 'Link', Rect: [12, 152, 140, 176], Border: [0, 0, 0],
+      A: { Type: 'Action', S: 'URI', URI: PDFString.of(url) }
+    })))
+    void index
+  }
+  await fs.writeFile(sourcePdf, await fixture.save())
+  const libraryDir = path.join(root, 'plugins', 'fast-image', 'file')
+  const libraryPdf = path.join(libraryDir, 'dual.pdf')
+  const renamedPdf = path.join(libraryDir, 'dual-renamed.pdf')
+  const copySource = path.join(root, 'dual-copy.pdf')
+  const copyLibrary = path.join(libraryDir, 'dual-copy.pdf')
+  let window
+  const evaluate = async source => {
+    try {
+      return await window.webContents.executeJavaScript(source, true)
+    } catch (error) {
+      throw new Error(`Renderer evaluation failed: ${source}`, { cause: error })
+    }
+  }
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const edit = (steps, page = 0) => evaluate(editScript(steps, page))
+  const pixelAt = (x, y, page = 0) => evaluate(`(() => {
+    const canvas = document.querySelector('.page[data-page="${page}"] canvas')
+    return Array.from(canvas.getContext('2d').getImageData(${x}, ${y}, 1, 1).data)
+  })()`)
+  const selectSwatch = color => evaluate(`(() => {
+    const button = [...document.querySelectorAll('.swatch')]
+      .find(item => item.style.getPropertyValue('--swatch') === ${JSON.stringify(color)})
+    if (!button) return false
+    button.click()
+    return true
+  })()`)
+  const savedIdle = () => until('dual-version autosave idle', () => evaluate(
+    `document.querySelector('#saveStatus').textContent === fastImageText('saved')`
+  ))
+  const isRed = pixel => pixel[0] > 180 && pixel[1] < 80 && pixel[2] < 80 && pixel[3] > 100
+  const waitPages = () => until('dual-version pages rendered', () => evaluate(`(() => {
+    const canvases = [...document.querySelectorAll('.page canvas')]
+    return canvases.length === 2 && canvases.every(canvas => canvas.width > 1)
+  })()`))
+  const inspectPdf = filePath => evaluate(`(async () => {
+    const paths = (await window.hundun.fastImage.pdfAssets()).data
+    const engine = await import(paths.engine)
+    const data = new Uint8Array(require('node:fs').readFileSync(${JSON.stringify(filePath)}))
+    const loading = engine.getDocument({ data })
+    try {
+      const pdf = await loading.promise
+      const results = []
+      for (let index = 1; index <= pdf.numPages; index++) {
+        const page = await pdf.getPage(index)
+        results.push({
+          text: (await page.getTextContent()).items.map(item => item.str).join(''),
+          urls: (await page.getAnnotations()).map(item => item.url)
+        })
+      }
+      return results
+    } finally {
+      await loading.destroy()
+    }
+  })()`)
+  const start = async () => {
+    window = await manager.startPlugin('fast-image')
+    window.webContents.setBackgroundThrottling(false)
+    await until('dual-version window loaded', () => !window.webContents.isLoading())
+  }
+  const openCard = async name => {
+    await click(`.file-card[data-file-name="${name}"]`)
+    await waitPages()
+  }
+  const back = async () => {
+    await click('#backBtn')
+    await until('dual-version back to home', () => evaluate(`!document.getElementById('home').hidden`))
+  }
+
+  await start()
+  chooseFile(sourcePdf)
+  await click('#openBtn')
+  await waitPages()
+  await click('[data-tool="pen"]')
+  assert.equal(await selectSwatch('#ff0000'), true)
+  await edit([['pointerdown', 20, 40], ['pointermove', 80, 40], ['pointerup', 140, 40]], 0)
+  await until('red annotation on first PDF page', async () => isRed(await pixelAt(80, 40, 0)))
+  await savedIdle()
+  const visibleBytes = await fs.readFile(libraryPdf)
+  const marker = visibleBytes.toString('latin1').match(/\/FastImageWorkspace\s*\(([0-9a-fA-F-]{36})\)/)
+  assert.ok(marker)
+  const modified = await inspectPdf(libraryPdf)
+  assert.equal(modified[0].text, '')
+  assert.deepEqual(modified[0].urls, [])
+  assert.equal(modified[1].text, 'Untouched page')
+  assert.deepEqual(modified[1].urls, ['https://example.com/two'])
+  window.close()
+  await until('dual-version window closed', () => window.isDestroyed())
+
+  await start()
+  await openCard('dual.pdf')
+  await until('reopened PDF restores layered annotation', async () => isRed(await pixelAt(80, 40, 0)))
+  await key('z', { ctrlKey: true })
+  await until('undo removes layered annotation after reopen', async () => !isRed(await pixelAt(80, 40, 0)))
+  await savedIdle()
+  const reverted = await inspectPdf(libraryPdf)
+  assert.equal(reverted[0].text, 'Layer page')
+  assert.deepEqual(reverted[0].urls, ['https://example.com/one'])
+  assert.equal(reverted[1].text, 'Untouched page')
+  assert.deepEqual(reverted[1].urls, ['https://example.com/two'])
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo restores layered annotation after reopen', async () => isRed(await pixelAt(80, 40, 0)))
+  await savedIdle()
+  await back()
+
+  const rename = await evaluate(`window.hundun.fastImage.rename('dual.pdf', 'dual-renamed.pdf')`)
+  assert.equal(rename.ok, true)
+  await click('#refreshBtn')
+  await until('renamed PDF card appears', () => evaluate(
+    `!!document.querySelector('.file-card[data-file-name="dual-renamed.pdf"]')`
+  ))
+  const editRoot = path.join(root, 'plugins', 'fast-image', 'edits')
+  const folders = await fs.readdir(editRoot, { withFileTypes: true })
+  let workspaceState = null
+  for (const folder of folders) {
+    if (!folder.isDirectory()) continue
+    const state = JSON.parse(await fs.readFile(path.join(editRoot, folder.name, 'state.json'), 'utf8'))
+    if (state.workspaceId === marker[1].toLowerCase()) workspaceState = state
+  }
+  assert.ok(workspaceState)
+  assert.equal(workspaceState.path, await fs.realpath(renamedPdf))
+  await openCard('dual-renamed.pdf')
+  await until('renamed PDF reconnects layered workspace', async () => isRed(await pixelAt(80, 40, 0)))
+  await key('z', { ctrlKey: true })
+  await until('renamed PDF undo removes annotation', async () => !isRed(await pixelAt(80, 40, 0)))
+  await savedIdle()
+  const renamedInspect = await inspectPdf(renamedPdf)
+  assert.equal(renamedInspect[0].text, 'Layer page')
+  assert.equal(renamedInspect[1].text, 'Untouched page')
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('renamed PDF redo restores annotation', async () => isRed(await pixelAt(80, 40, 0)))
+  await savedIdle()
+  await back()
+
+  const renamedBytes = await fs.readFile(renamedPdf)
+  assert.ok(/\/FastImageWorkspace\s*\([0-9a-fA-F-]{36}\)/.test(renamedBytes.toString('latin1')))
+  await fs.writeFile(copySource, renamedBytes)
+  chooseFile(copySource)
+  await click('#openBtn')
+  await waitPages()
+  const copied = await inspectPdf(copyLibrary)
+  assert.equal(copied[0].text, '')
+  assert.equal(copied[1].text, 'Untouched page')
+  assert.deepEqual(copied[1].urls, ['https://example.com/two'])
+  assert.equal(isRed(await pixelAt(80, 40, 0)), true)
+  await key('z', { ctrlKey: true })
+  await delay(300)
+  assert.equal(isRed(await pixelAt(80, 40, 0)), true)
+  await back()
+  await openCard('dual-renamed.pdf')
+  assert.equal(isRed(await pixelAt(80, 40, 0)), true)
+  await key('z', { ctrlKey: true })
+  await until('original workspace remains bound after copy', async () => !isRed(await pixelAt(80, 40, 0)))
+  window.close()
+  await until('dual-version final window closed', () => window.isDestroyed())
+  console.log('PASS PDF hidden/visible dual versions, workspace marker, rename reconnect, and copy isolation')
+}
+
 let scratch
 fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   scratch = root
@@ -1089,6 +2212,11 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   await verifyRendererCrash(manager, root, picked, crashImage, file => { picked = file })
   await verifyToolPreferences(manager, root)
   await verifyHomeOperations(manager, root)
+  await verifyDrawersAndPageEditing(manager, root, file => { picked = file })
+  await verifyCrossPageEditing(manager, root, file => { picked = file })
+  await verifyImageLayersAndRotation(manager, root, file => { picked = file })
+  await verifyTextAndPixelRotation(manager, root, file => { picked = file })
+  await verifyPdfDualVersion(manager, root, file => { picked = file })
   await verifyThemeAndTransition(manager)
   host.destroy()
 }).then(async () => {

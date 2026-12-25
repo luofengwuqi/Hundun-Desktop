@@ -331,10 +331,17 @@ const disableWindowZoomShortcuts = () => {
       { role: 'fileMenu' },
       { role: 'editMenu' },
       { role: 'viewMenu', submenu: template },
-      { role: 'windowMenu' },
+      {
+        label: 'Window',
+        submenu: [
+          { role: 'minimize' },
+          { role: 'zoom' },
+          { label: 'Close', click: (_item, win) => { if (win && !win.isDestroyed()) win.close() } }
+        ]
+      },
       { role: 'help' }
     ]))
-    console.log('[Main] 已禁用 Ctrl+=/Ctrl+-/Ctrl+0 整窗缩放')
+    console.log('[Main] 已禁用 Ctrl+=/Ctrl+-/Ctrl+0 整窗缩放与 Ctrl+W 原生关闭')
   } catch (e) {
     console.warn('[Main] 禁用整窗缩放快捷键失败 (不影响启动):', e.message)
   }

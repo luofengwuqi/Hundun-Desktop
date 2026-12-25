@@ -67,14 +67,15 @@
   function showToast(label, values) {
     clearTimeout(toastTimer)
     toast.hidden = false
+    toast.classList.toggle('editor-toast', !editorView.hidden)
     toast.textContent = text(label, values)
     toastTimer = setTimeout(() => { toast.hidden = true }, 3800)
   }
 
-  function report(error, label) {
+  function report(error, label, values) {
     if (error) console.warn('[FastImage]', error)
     if (['UNSUPPORTED_FORMAT', 'INVALID_FILE'].includes(error?.code) || error?.name === 'InvalidPDFException') label = 'badFile'
-    showToast(label)
+    showToast(label, values)
   }
 
   function playSound(name) {
@@ -83,7 +84,7 @@
     } catch (_) {}
   }
 
-  const editor = new window.FastImageEditor({ call, report, back: () => leaveEditor(false) })
+  const editor = new window.FastImageEditor({ call, report, askConfirm, back: () => leaveEditor(false) })
   const preferencesReady = editor.loadPreferences().catch(error => console.warn('[FastImage]', error))
 
   function currentEntries() {
@@ -371,7 +372,9 @@
     let documentModel
     try {
       file = await call('open', filePath)
-      documentModel = new window.FastImageModel.ImageDocument(file)
+      documentModel = new window.FastImageModel.ImageDocument(file, {
+        getAsset: id => call('assetRead', id)
+      })
       await documentModel.load(() => call('pdfAssets'))
       await preferencesReady
       home.hidden = true
@@ -771,6 +774,10 @@
   document.addEventListener('keydown', event => {
     if (editor.document || opening || importing || confirmDialog.open) return
     const key = event.key.toLowerCase()
+    if ((event.ctrlKey || event.metaKey) && key === 'w') {
+      event.preventDefault()
+      return
+    }
     const target = event.target
     const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
     if (typing) return

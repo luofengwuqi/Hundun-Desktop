@@ -8,6 +8,8 @@ const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const trashDirName = '.trash'
 const orderFileName = '.order.json'
 const invalidNamePattern = /[\\/:*?"<>|\x00-\x1f]/
+const assetLimit = 128 * 1024 * 1024
+const workspaceMarker = /\/FastImageWorkspace\s*\(([0-9a-fA-F-]{36})\)/
 
 function fileError(code) {
   return Object.assign(new Error(code), { code })
@@ -21,6 +23,21 @@ function matchesFormat(bytes, format) {
   if (format === 'png') return bytes.subarray(0, 8).equals(pngSignature)
   if (format === 'jpeg') return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
   return bytes.subarray(0, 1024).includes('%PDF-')
+}
+
+function matchesImage(bytes) {
+  if (bytes.length < 2) return false
+  if (bytes.subarray(0, 8).equals(pngSignature)) return true
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true
+  const header = bytes.subarray(0, 12).toString('latin1')
+  return header.startsWith('GIF87a') || header.startsWith('GIF89a') ||
+    (header.startsWith('RIFF') && header.slice(8, 12) === 'WEBP') ||
+    (bytes[0] === 0x42 && bytes[1] === 0x4d)
+}
+
+function workspaceIdFromPdf(bytes) {
+  const match = Buffer.from(bytes).toString('latin1').match(workspaceMarker)
+  return match ? match[1].toLowerCase() : null
 }
 
 function validHistory(history) {
@@ -118,6 +135,7 @@ class FastImageService {
     this.root = root
     this.libraryRoot = path.join(root, 'file')
     this.trashRoot = path.join(this.libraryRoot, trashDirName)
+    this.assetsRoot = path.join(root, 'assets')
     this.libraryQueue = `${root}:library`
     this.documents = new Map()
     this.queues = new Map()
@@ -222,9 +240,17 @@ class FastImageService {
       if (await exists(newDir)) return
       await fs.mkdir(editsRoot, { recursive: true })
       await fs.rename(oldDir, newDir)
+      await this.updateStatePath(newDir, newPath)
     } catch (error) {
       if (error.code !== 'ENOENT') console.warn('[FastImage] relocateEditState failed:', error.message)
     }
+  }
+
+  async updateStatePath(folder, filePath) {
+    const stateFile = path.join(folder, 'state.json')
+    const state = await readJSON(stateFile, null).catch(() => null)
+    if (!state || state.path === filePath) return
+    await atomicJSON(stateFile, { ...state, path: filePath })
   }
 
   async removeEditState(filePath) {
@@ -232,6 +258,43 @@ class FastImageService {
     await fs.rm(dir, { recursive: true, force: true }).catch(error => {
       console.warn('[FastImage] removeEditState failed:', error.message)
     })
+  }
+
+  async findWorkspaceState(workspaceId) {
+    if (!workspaceId) return null
+    const editsRoot = path.join(this.root, 'edits')
+    const entries = await fs.readdir(editsRoot, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^[0-9a-f]{64}$/.test(entry.name)) continue
+      const dir = path.join(editsRoot, entry.name)
+      const stateFile = path.join(dir, 'state.json')
+      const state = await readJSON(stateFile, null).catch(() => null)
+      if (state?.workspaceId === workspaceId) return { dir, stateFile, state }
+    }
+    return null
+  }
+
+  async addAsset(bytes) {
+    if (!bytes || typeof bytes.length !== 'number' || !bytes.length || bytes.length > assetLimit) {
+      throw fileError('INVALID_FILE')
+    }
+    const buffer = Buffer.from(bytes.buffer ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes)
+    if (!matchesImage(buffer)) throw fileError('UNSUPPORTED_FORMAT')
+    const id = digest(buffer)
+    await fs.mkdir(this.assetsRoot, { recursive: true })
+    const target = path.join(this.assetsRoot, `${id}.bin`)
+    if (!(await exists(target))) await atomicWrite(target, buffer, 0o600)
+    return { id }
+  }
+
+  async readAsset(id) {
+    if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) throw fileError('NOT_FOUND')
+    try {
+      return new Uint8Array(await fs.readFile(path.join(this.assetsRoot, `${id}.bin`)))
+    } catch (error) {
+      if (error.code === 'ENOENT') throw fileError('NOT_FOUND')
+      throw error
+    }
   }
 
   async rewriteRecent(oldPath, newPath) {
@@ -424,15 +487,41 @@ class FastImageService {
 
       const sourceHash = digest(bytes)
       const key = digest(source)
-      const folder = path.join(this.root, 'edits', key)
-      const stateFile = path.join(folder, 'state.json')
-      const baseFile = path.join(folder, 'original')
+      const editsRoot = path.join(this.root, 'edits')
+      let folder = path.join(editsRoot, key)
+      let stateFile = path.join(folder, 'state.json')
+      let baseFile = path.join(folder, 'original')
       let restored = false
       let archived = false
       let base = bytes
-      let state
+      let state = null
+      let corrupt = false
       try {
         state = await readJSON(stateFile, null)
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+        corrupt = true
+      }
+      if (!state && !corrupt && format === 'pdf') {
+        const markerId = workspaceIdFromPdf(bytes)
+        if (markerId) {
+          const found = await this.findWorkspaceState(markerId)
+          const bound = found?.state?.path
+          const boundAlive = typeof bound === 'string' && bound !== source && await exists(bound)
+          if (found && found.state.sourceHash === sourceHash && !boundAlive) {
+            if (found.dir !== folder) {
+              await fs.mkdir(editsRoot, { recursive: true })
+              if (await exists(folder)) await fs.rename(folder, `${folder}-recovery-${randomUUID()}`)
+              await fs.rename(found.dir, folder)
+            }
+            stateFile = path.join(folder, 'state.json')
+            baseFile = path.join(folder, 'original')
+            state = await readJSON(stateFile, null)
+          }
+        }
+      }
+      try {
+        if (corrupt) throw fileError('RECOVERY_INVALID')
         if (state) {
           if (state.schema !== 1 || !validHistory(state.history)) throw fileError('RECOVERY_INVALID')
           if (state.inFlight?.hash === sourceHash) {
@@ -445,6 +534,11 @@ class FastImageService {
           base = await fs.readFile(baseFile)
           if (!matchesFormat(base, format) || digest(base) !== state.baseHash) throw fileError('RECOVERY_INVALID')
           restored = true
+          const workspaceId = state.workspaceId || randomUUID()
+          if (state.workspaceId !== workspaceId || state.path !== source) {
+            state = { ...state, workspaceId, path: source }
+            await atomicJSON(stateFile, state)
+          }
         }
       } catch (error) {
         if (!(error instanceof SyntaxError) && !['RECOVERY_INVALID', 'SOURCE_CHANGED', 'ENOENT'].includes(error.code)) {
@@ -456,6 +550,7 @@ class FastImageService {
         base = bytes
       }
 
+      const workspaceId = state?.workspaceId || randomUUID()
       const document = {
         id: randomUUID(),
         key,
@@ -474,7 +569,9 @@ class FastImageService {
           history: { actions: [], cursor: 0 },
           revision: 0,
           savedRevision: 0,
-          inFlight: null
+          inFlight: null,
+          workspaceId,
+          path: source
         }
       }
       await this.remember(document)
@@ -488,7 +585,8 @@ class FastImageService {
         archived,
         history: document.state.history,
         revision: document.state.revision,
-        savedRevision: document.state.savedRevision
+        savedRevision: document.state.savedRevision,
+        workspaceId: document.state.workspaceId
       }
     })
   }
@@ -522,11 +620,12 @@ class FastImageService {
     })
   }
 
-  async write(owner, id, revision, output) {
+  async write(owner, id, revision, output, live = false) {
     const document = this.document(owner, id)
     return await this.enqueue(document.path, async () => {
       const state = document.state
-      if (revision !== state.revision) return { savedRevision: state.savedRevision }
+      if (!Number.isSafeInteger(revision) || revision > state.revision ||
+        (revision !== state.revision && live !== true)) return { savedRevision: state.savedRevision }
       if (revision <= state.savedRevision) return { savedRevision: state.savedRevision }
       if (!(output instanceof Uint8Array)) throw fileError('INVALID_FILE')
       const bytes = Buffer.from(output.buffer, output.byteOffset, output.byteLength)

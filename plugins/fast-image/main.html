@@ -79,19 +79,31 @@
         <div id="pages" class="pages"></div>
       </div>
       <div class="editor-footer">
-        <div id="tools" class="tools region" tabindex="-1" role="group" data-title="tools"></div>
+        <section id="tools" class="tools region" tabindex="-1" data-title="tools">
+          <div class="drawer-heading">
+            <button id="toolsToggle" class="action" type="button" data-label="tools" aria-controls="toolDrawer" aria-expanded="false"></button>
+            <div class="drawer-slot">
+              <div id="toolDrawer" class="palette-drawer tool-drawer" role="group" data-title="tools"></div>
+            </div>
+          </div>
+        </section>
         <section id="thicknessRegion" class="thickness-region region" tabindex="-1" role="group" data-title="thickness">
           <div id="thicknessControl" class="thickness-control" hidden>
             <label for="thicknessSlider" class="thickness-label" data-label="thickness"></label>
             <input id="thicknessSlider" class="thickness-slider" type="range" min="1" max="40" step="1" value="3" data-title="thickness">
             <output id="thicknessValue" class="thickness-value" for="thicknessSlider"></output>
           </div>
+          <div id="heightControl" class="thickness-control" hidden>
+            <label for="heightSlider" class="thickness-label" data-label="pageLengthLabel"></label>
+            <input id="heightSlider" class="thickness-slider" type="range" min="0" step="1" data-title="pageLength">
+            <output id="heightValue" class="thickness-value" for="heightSlider"></output>
+          </div>
           <p id="editorHint" class="editor-hint"></p>
         </section>
         <section id="paletteRegion" class="palette-region region" tabindex="-1" data-title="palette">
-          <div class="palette-heading">
+          <div class="drawer-heading">
             <button id="paletteToggle" class="action" type="button" data-label="palette" aria-controls="palette" aria-expanded="false"></button>
-            <div class="palette-slot">
+            <div class="drawer-slot">
               <div id="palette" class="palette-drawer" role="group" data-title="palette"></div>
             </div>
             <output id="zoomLevel"></output>

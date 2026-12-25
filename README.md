@@ -74,7 +74,7 @@ HundunDesktop 是一个「卡带式」桌面效率应用。母程序是一个 80
 | 卡带 | 子程序 | 尺寸 | 能做什么 |
 | --- | --- | --- | --- |
 | 📄 `fast-txt` | FastTXT | 800×540 | 文本文件管理、编辑、Markdown 实时浏览、查找替换 |
-| 🖼️ `fast-image` | FastImage | 800×540 | 打开 PDF、JPG、PNG，绘制批注、移动/删除选区，原位保存 |
+| 🖼️ `fast-image` | FastImage | 800×540 | 打开 PDF、JPG、PNG，绘制批注、图片蒙层、旋转/缩放、实时页长，原位保存 |
 | 🎵 `music` | Music | 800×540 | 音乐库、分组、播放队列、曲目导入（移动语义） |
 | 📋 `task` | TASK | 400×520 | 任务清单、截止时间、状态排序、到点提醒 |
 | ⚡ `fast-cmd` | FastCmd | 800×540 | 脚本管理：Windows `.bat` `.cmd` `.ps1` / Linux `.sh`，点击即运行 |

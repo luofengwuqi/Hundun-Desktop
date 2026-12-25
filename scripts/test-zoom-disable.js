@@ -31,7 +31,14 @@ const disableWindowZoomShortcuts = () => {
     { role: 'fileMenu' },
     { role: 'editMenu' },
     { role: 'viewMenu', submenu: template },
-    { role: 'windowMenu' },
+    {
+      label: 'Window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { label: 'Close', click: (_item, win) => { if (win && !win.isDestroyed()) win.close() } }
+      ]
+    },
     { role: 'help' }
   ]))
 }
@@ -59,6 +66,10 @@ app.whenReady().then(async () => {
     JSON.stringify(editRoles))
   check('DevTools 保留', roles1.includes('toggledevtools'))
   check('reload 保留', roles1.includes('reload'))
+  const windowMenu = Menu.getApplicationMenu().items.find((i) => i.label === 'Window')
+  const windowRoles = windowMenu.submenu.items.map((i) => i.role)
+  check('窗口菜单不再绑定原生 Close 角色 (释放 Ctrl+W)', !windowRoles.includes('close'), JSON.stringify(windowRoles))
+  check('窗口菜单仍可手动关闭窗口', windowMenu.submenu.items.some((i) => i.label === 'Close'))
 
   // 4. 幂等
   disableWindowZoomShortcuts()
