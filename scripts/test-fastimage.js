@@ -1837,6 +1837,137 @@ async function verifyImageLayersAndRotation(manager, root, chooseFile) {
   console.log('PASS clipboard/drop image layers, z-order shortcuts, scale/rotate snap, multi-layer transforms, and reopen')
 }
 
+async function verifyRotatedImageMoveAndScale(manager, root, chooseFile) {
+  const basePath = path.join(root, 'rotated-move.png')
+  await fs.writeFile(basePath, png(0xffffffff, 360))
+  let window
+  const evaluate = async source => {
+    try {
+      return await window.webContents.executeJavaScript(source, true)
+    } catch (error) {
+      throw new Error(`Renderer evaluation failed: ${source}`, { cause: error })
+    }
+  }
+  const key = (key, options = {}) => evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const selection = () => evaluate(selectionInfoScript())
+  const blueBox = () => evaluate(`(() => {
+    const canvas = document.querySelector('.page canvas')
+    const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+    let minX = canvas.width
+    let minY = canvas.height
+    let maxX = -1
+    let maxY = -1
+    let count = 0
+    for (let y = 0; y < canvas.height; y++) {
+      for (let x = 0; x < canvas.width; x++) {
+        const offset = (y * canvas.width + x) * 4
+        if (data[offset + 2] > 180 && data[offset] < 80 && data[offset + 1] < 80 && data[offset + 3] > 100) {
+          count++
+          minX = Math.min(minX, x)
+          minY = Math.min(minY, y)
+          maxX = Math.max(maxX, x)
+          maxY = Math.max(maxY, y)
+        }
+      }
+    }
+    return { count, minX, minY, maxX, maxY }
+  })()`)
+  const savedIdle = () => until('rotated image autosave idle', () => evaluate(
+    `document.querySelector('#saveStatus').textContent === fastImageText('saved')`
+  ))
+
+  window = await manager.startPlugin('fast-image')
+  window.webContents.setBackgroundThrottling(false)
+  await until('rotated image window loaded', () => !window.webContents.isLoading())
+  chooseFile(basePath)
+  await evaluate(`document.querySelector('#openBtn').click()`)
+  await until('rotated image document rendered', () => evaluate(`document.querySelector('.page canvas')?.width > 1`))
+
+  const width = 80
+  const height = 40
+  const bitmap = Buffer.alloc(width * height * 4)
+  for (let offset = 0; offset < bitmap.length; offset += 4) bitmap.writeUInt32LE(0xff0000ff, offset)
+  clipboard.writeImage(nativeImage.createFromBitmap(bitmap, { width, height }))
+  await evaluate(`document.body.focus(); document.querySelector('#viewport').focus(); true`)
+  window.webContents.paste()
+  await until('rotated image pasted and selected', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.x - 50) < 1 && Math.abs(info.y - 160) < 1
+  })
+  const initialBox = await blueBox()
+  assert.equal(initialBox.count > 0, true)
+
+  await evaluate(rotateSelectionHandleScript(37))
+  await until('image ready to move after rotation', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.rotation - 37) < 0.5
+  })
+  const rotatedBox = await blueBox()
+  assert.ok(rotatedBox.minX < initialBox.minX && rotatedBox.minY < initialBox.minY)
+
+  await evaluate(`(() => {
+    const info = ${selectionInfoScript()}
+    const canvas = document.querySelector('.page canvas')
+    const box = canvas.getBoundingClientRect()
+    const scale = box.width / canvas.width
+    const startX = box.left + (info.x + info.width / 2) * scale
+    const startY = box.top + (info.y + info.height / 2) * scale
+    const fire = (type, x, y) => canvas.dispatchEvent(new PointerEvent(type, {
+      pointerId: 41, button: 0, bubbles: true, cancelable: true, clientX: x, clientY: y
+    }))
+    fire('pointerdown', startX, startY)
+    fire('pointermove', startX + 12 * scale, startY + 18 * scale)
+    fire('pointerup', startX + 12 * scale, startY + 18 * scale)
+  })()`)
+  await until('rotated image moved by dragging', async () => {
+    const info = await selection()
+    return !info.hidden && Math.abs(info.x - 62) < 1 && Math.abs(info.y - 178) < 1 &&
+      Math.abs(info.rotation - 37) < 0.5
+  })
+  const movedBox = await blueBox()
+  assert.ok(Math.abs(movedBox.minX - rotatedBox.minX - 12) <= 1)
+  assert.ok(Math.abs(movedBox.minY - rotatedBox.minY - 18) <= 1)
+
+  await evaluate(dragSelectionHandleScript('se', 20, 0))
+  await until('rotated image scaled by corner handle', async () => {
+    const info = await selection()
+    return !info.hidden && info.width > 85 && Math.abs(info.width / info.height - 2) < 0.05 &&
+      Math.abs(info.rotation - 37) < 0.5
+  })
+  const scaledBox = await blueBox()
+  assert.ok(scaledBox.maxX - scaledBox.minX > movedBox.maxX - movedBox.minX)
+  assert.ok(scaledBox.maxY - scaledBox.minY > movedBox.maxY - movedBox.minY)
+  await savedIdle()
+
+  await key('z', { ctrlKey: true })
+  await until('undo removes rotated image scale', async () => {
+    const box = await blueBox()
+    return Math.abs((box.maxX - box.minX) - (movedBox.maxX - movedBox.minX)) <= 2
+  })
+  await key('z', { ctrlKey: true })
+  await until('undo removes rotated image move', async () => {
+    const box = await blueBox()
+    return Math.abs(box.minX - rotatedBox.minX) <= 1 && Math.abs(box.minY - rotatedBox.minY) <= 1
+  })
+  await key('z', { ctrlKey: true, shiftKey: true })
+  await until('redo restores rotated image move', async () => {
+    const box = await blueBox()
+    return Math.abs(box.minX - movedBox.minX) <= 1 && Math.abs(box.minY - movedBox.minY) <= 1
+  })
+  await key('y', { ctrlKey: true })
+  await until('redo restores rotated image scale', async () => {
+    const box = await blueBox()
+    return Math.abs((box.maxX - box.minX) - (scaledBox.maxX - scaledBox.minX)) <= 2
+  })
+  await savedIdle()
+
+  window.close()
+  await until('rotated image window closed', () => window.isDestroyed())
+  console.log('PASS rotated image moves, scales proportionally with its angle kept, and undoes/redoes')
+}
+
 async function verifyTextAndPixelRotation(manager, root, chooseFile) {
   const sourcePath = path.join(root, 'rotate-source.png')
   await fs.writeFile(sourcePath, layeredPng(180, 360, 0xffffffff, [
@@ -2215,6 +2346,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   await verifyDrawersAndPageEditing(manager, root, file => { picked = file })
   await verifyCrossPageEditing(manager, root, file => { picked = file })
   await verifyImageLayersAndRotation(manager, root, file => { picked = file })
+  await verifyRotatedImageMoveAndScale(manager, root, file => { picked = file })
   await verifyTextAndPixelRotation(manager, root, file => { picked = file })
   await verifyPdfDualVersion(manager, root, file => { picked = file })
   await verifyThemeAndTransition(manager)

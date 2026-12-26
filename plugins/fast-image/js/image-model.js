@@ -1121,7 +1121,7 @@
     contains, union, snapLineEnd, strokeBounds, drawAnnotation, annotationIntersects,
     drawPage, capturePixels, movePixels, placePixels, scaleSelection, pageLayout, resizeLimit,
     scaleAnnotation, scaleRotatedSelection, pixelRotationTarget, rotateCanvas, clearRect,
-    rotatePoint, rectCenter, rectCentered, annotationVisualBounds, selectionContains,
+    rotatePoint, rectCenter, rectCentered, rotatedRectAABB, annotationVisualBounds, selectionContains,
     rotateAnnotation, setAnnotationRotation, orderedAnnotations, intersectRect
   }
 })()
