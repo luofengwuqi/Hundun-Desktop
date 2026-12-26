@@ -4,11 +4,17 @@
 
 ---
 
+## 2026-12-26（发行：2026.4.10）
+
+### fix: FastImage 旋转后的图片无法正常移动和缩放
+
+- [x] **问题**: 图片旋转后再次拖动或缩放时操作会失效并卡住手势
+- [x] **修复**: 导出 `FastImageModel.rotatedRectAABB`，恢复旋转选区的页面边界限制与拖动/缩放交互
+- [x] **验证**: `scripts/test-fastimage.js` 21 组（新增旋转后拖动移动、等比缩放与撤销重做）、`npm run build`、`npm run check:main`、`npm run check:theme`、`git diff --check` 全通过；三平台安装包发布到 Gitee / GitHub
+
+---
+
 ## 2026-12-25（发行：2026.4.9）
-
-### 2026-12-26 重新发行
-
-- 修复 FastImage 图片旋转后拖动卡住的问题。旋转后的图片可以继续移动和等比例缩放，两项操作均可撤销和重做。
 
 ### feat: FastImage 图片蒙层、旋转与 PDF 双版本；抽屉排序、文本框与实时页长
 

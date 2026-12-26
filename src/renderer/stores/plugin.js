@@ -53,7 +53,7 @@ export const usePluginStore = defineStore('plugin', () => {
       name: 'FastImage',
       description: 'Open and edit images and rendered PDF pages',
       icon: '🖼️',
-      version: '2026.4.9',
+      version: '2026.4.10',
       author: 'HundunDesktop',
       enabled: true,
       color: '#00d4ff',
