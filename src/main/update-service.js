@@ -21,6 +21,7 @@ const UPDATE_FEED = {
   repo: 'Hundun-Desktop',
   // GitHub Releases latest API —— 302 重定向到最新非 prerelease、非 draft 的 Release
   api: 'https://api.github.com/repos/luofengwuqi/Hundun-Desktop/releases/latest',
+  listApi: 'https://api.github.com/repos/luofengwuqi/Hundun-Desktop/releases?per_page=30',
   // 按 tag 精确取某个 Release —— 下载时用这个, 不依赖 latest 指针 (见 decision 74 补充)
   tagApi: 'https://api.github.com/repos/luofengwuqi/Hundun-Desktop/releases/tags/{tag}',
   // 发现新版本后让用户打开的 Release 页面
@@ -41,6 +42,7 @@ const GITEE_FEED = {
   // 注意: Gitee 的 latest 是「最近发布/更新」的那条, 编辑旧 Release 的正文会把它顶飞,
   //       所以下载一律按 tag 精确取, latest 只用于「检查有没有新版本」
   api: 'https://gitee.com/api/v5/repos/luofengwuqi/chaos-lite/releases/latest',
+  listApi: 'https://gitee.com/api/v5/repos/luofengwuqi/chaos-lite/releases?per_page=30',
   tagApi: 'https://gitee.com/api/v5/repos/luofengwuqi/chaos-lite/releases/tags/{tag}',
   // 备用源没有 html_url 字段, 展示页由 extractReleaseInfo 按 owner/repo/tag 拼出
   page: 'https://gitee.com/luofengwuqi/chaos-lite/releases'
@@ -48,6 +50,7 @@ const GITEE_FEED = {
 
 // 单次请求超时 (毫秒)
 const TIMEOUT_MS = 10000
+const MILESTONE_BASELINES = { '1.0': '2026.4.10' }
 
 function isAllowedFeedUrl (url) {
   try {
@@ -58,20 +61,27 @@ function isAllowedFeedUrl (url) {
   }
 }
 
-// 'v2026.4.1' / '2026.4.1' -> [2026, 4, 1]; 非法 (含 prerelease 后缀) 返回 null
+// 三段版本或两段年度标尺；非法版本（含 prerelease 后缀）返回 null
 function parseVersion (text) {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(text || '').trim())
-  if (!m) return null
-  return [Number(m[1]), Number(m[2]), Number(m[3])]
+  const version = String(text || '').trim().replace(/^v/, '')
+  if (!/^\d+\.\d+\.\d+$|^[1-9]\d*\.0$/.test(version)) return null
+  const parts = version.split('.').map(Number)
+  return parts.every(Number.isSafeInteger) ? parts : null
 }
 
-// a > b -> 1; a < b -> -1; 相等 -> 0; 任一版本非法 -> null
+function getMilestoneVersion (parts) {
+  const version = parts.slice(0, 2).join('.')
+  if (parts.length === 2 || (parts[2] === 0 && Object.hasOwn(MILESTONE_BASELINES, version))) return version
+  return ''
+}
+
+// a > b -> 1; a < b -> -1; 相等 -> 0; 非法或不同版本格式 -> null
 // 注意三段都是数字比较 (2026.4.10 > 2026.4.9), 不是字符串比较
 function compareVersions (a, b) {
   const va = parseVersion(a)
   const vb = parseVersion(b)
-  if (!va || !vb) return null
-  for (let i = 0; i < 3; i++) {
+  if (!va || !vb || va.length !== vb.length) return null
+  for (let i = 0; i < va.length; i++) {
     if (va[i] !== vb[i]) return va[i] > vb[i] ? 1 : -1
   }
   return 0
@@ -130,9 +140,9 @@ function collectAssetCandidates (json, kind, feed) {
 // feed 可选: 传入 Gitee feed 时适配其字段差异 (无 html_url → 按 owner/repo/tag 拼;
 //          无 published_at → 退用 created_at)
 function extractReleaseInfo (json, platform, feed) {
-  if (!json || typeof json !== 'object') return null
+  if (!json || typeof json !== 'object' || json.draft) return null
   const parsed = parseVersion(json.tag_name)
-  if (!parsed) return null // draft/prerelease 或非日期式版本号一律视为不可用
+  if (!parsed || (json.prerelease && !getMilestoneVersion(parsed))) return null
   const asset = pickAsset(json.assets, platform)
   const tagName = String(json.tag_name)
   let htmlUrl = typeof json.html_url === 'string' ? json.html_url : ''
@@ -206,29 +216,53 @@ async function fetchLatestRelease (feed, platform, fetchImpl) {
   return { ok: true, release: info, feedPage: (feed && feed.page) || UPDATE_FEED.page }
 }
 
+function isMilestoneRelease (release) {
+  return Boolean(getMilestoneVersion(parseVersion(release.version)))
+}
+
+async function fetchLatestRegularRelease (feed, platform, fetchImpl) {
+  const latest = await fetchLatestRelease(feed, platform, fetchImpl)
+  if (!latest.ok || !isMilestoneRelease(latest.release) || !feed.listApi) return latest
+
+  const listed = await fetchReleaseJson({ api: feed.listApi }, fetchImpl)
+  if (!listed.ok) return listed
+  if (!Array.isArray(listed.json)) return { ok: false, reason: 'bad-payload' }
+  let best = null
+  for (const json of listed.json) {
+    const release = extractReleaseInfo(json, platform, feed)
+    if (!release || isMilestoneRelease(release)) continue
+    if (!best || compareVersions(release.version, best.version) === 1) best = release
+  }
+  return best ? { ...latest, release: best } : latest
+}
+
 // 一次完整检查: 当前版本 vs 最新版本。
 // 决策73: 主源 (默认 GitHub) 失败时退回 Gitee 备用源 —— 国内网络下 GitHub 不可达
 //         也能靠 Gitee 的 tag_name 判定「是否有新版本」。
 async function checkForUpdate (currentVersion, platform, feed, fetchImpl) {
   const cur = parseVersion(currentVersion)
-  if (!cur) return { ok: false, reason: 'bad-current-version', currentVersion: String(currentVersion || '') }
+  const milestone = cur && getMilestoneVersion(cur)
+  const baseline = milestone ? MILESTONE_BASELINES[milestone] : cur && cur.join('.')
+  if (!baseline) return { ok: false, reason: 'bad-current-version', currentVersion: String(currentVersion || '') }
   const primary = feed || UPDATE_FEED
   const feeds = primary === GITEE_FEED ? [primary] : [primary, GITEE_FEED]
   // 两个源并行查, 取版本最高的那个 —— 任一源的 latest 指针过期/被编辑顶飞,
   // 都不会让用户误以为「已是最新」(决策74 补充: Gitee 编辑旧 Release 正文会顶飞 latest)
-  const results = await Promise.all(feeds.map(f => fetchLatestRelease(f, platform, fetchImpl)))
+  const results = await Promise.all(feeds.map(f => fetchLatestRegularRelease(f, platform, fetchImpl)))
   const usable = results.map((r, i) => ({ r, feed: feeds[i] })).filter(x => x.r.ok)
   if (!usable.length) return results[0]
-  let best = usable[0]
-  for (const cand of usable.slice(1)) {
+  const regular = usable.filter(x => !isMilestoneRelease(x.r.release))
+  let best = regular[0]
+  for (const cand of regular.slice(1)) {
     if (compareVersions(cand.r.release.version, best.r.release.version) === 1) best = cand
   }
+  const selected = best || usable[0]
   return {
     ok: true,
-    hasUpdate: compareVersions(best.r.release.version, currentVersion) === 1,
-    currentVersion: cur.join('.'),
-    latest: best.r.release,
-    feedPage: best.r.feedPage,
+    hasUpdate: Boolean(best) && compareVersions(best.r.release.version, baseline) === 1,
+    currentVersion: milestone || baseline,
+    latest: selected.r.release,
+    feedPage: selected.r.feedPage,
     usedFallback: !results[0].ok,
     feeds: usable.map(x => x.feed.type)
   }
@@ -241,7 +275,9 @@ async function checkForUpdate (currentVersion, platform, feed, fetchImpl) {
 // 同一 URL 只留一次。
 async function resolveDownloadSources (targetVersion, kind, feeds, fetchImpl) {
   const target = parseVersion(targetVersion)
-  if (!target) return { ok: false, reason: 'bad-target-version', targetVersion: String(targetVersion || '') }
+  if (!target || getMilestoneVersion(target)) {
+    return { ok: false, reason: 'bad-target-version', targetVersion: String(targetVersion || '') }
+  }
   if (!ASSET_SUFFIX[kind]) return { ok: false, reason: 'bad-target-kind', kind }
   const list = Array.isArray(feeds) && feeds.length ? feeds : [GITEE_FEED, UPDATE_FEED]
   const sources = []

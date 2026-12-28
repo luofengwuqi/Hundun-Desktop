@@ -23,6 +23,9 @@ const ok = (name) => { passed++; console.log('  ✓ ' + name) }
 console.log('A. parseVersion / compareVersions')
 assert.deepStrictEqual(svc.parseVersion('2026.4.1'), [2026, 4, 1]); ok('解析 2026.4.1')
 assert.deepStrictEqual(svc.parseVersion('v2026.4.1'), [2026, 4, 1]); ok('容忍 v 前缀')
+assert.deepStrictEqual(svc.parseVersion('v1.0'), [1, 0]); ok('解析年度标尺 v1.0')
+assert.deepStrictEqual(svc.parseVersion('2.0'), [2, 0]); ok('解析后续标尺 2.0')
+assert.strictEqual(svc.parseVersion('1.1'), null); ok('不接受非标尺两段号')
 assert.strictEqual(svc.parseVersion('2026.4.1-beta.1'), null); ok('prerelease 后缀拒绝')
 assert.deepStrictEqual(svc.parseVersion('26.2.1024'), [26, 2, 1024]); ok('旧三段号也能解析 (比较层拒绝依赖调用方)')
 assert.strictEqual(svc.parseVersion(''), null); ok('空串拒绝')
@@ -31,6 +34,7 @@ assert.strictEqual(svc.compareVersions('2026.4.10', '2026.4.9'), 1); ok('数字�
 assert.strictEqual(svc.compareVersions('2026.4.2', '2026.4.10'), -1); ok('2026.4.2 < 2026.4.10')
 assert.strictEqual(svc.compareVersions('v2027.1.1', '2026.4.99'), 1); ok('年份段优先')
 assert.strictEqual(svc.compareVersions('2026.4.1', 'v2026.4.1'), 0); ok('相等 (v 前缀归一)')
+assert.strictEqual(svc.compareVersions('v1.0', '2026.4.1'), null); ok('标尺号不与常规版本直接比较数字')
 assert.strictEqual(svc.compareVersions('2026.4.1', 'bad'), null); ok('非法版本返回 null')
 
 // ---------- B. URL 白名单 ----------
@@ -81,6 +85,7 @@ assert.deepStrictEqual(info, {
 }); ok('完整 payload 抽取')
 assert.strictEqual(svc.extractReleaseInfo({ tag_name: 'v2026.4.1-beta', assets: [] }, 'win32'), null); ok('prerelease tag 拒绝 (旧号 v0.9.0 能解析, 比较层自然判为更旧)')
 assert.strictEqual(svc.extractReleaseInfo({ tag_name: 'v2026.4.2', assets: [] }, 'win32').downloadUrl, ''); ok('缺平台资产 -> downloadUrl 为空串')
+assert.strictEqual(svc.extractReleaseInfo({ tag_name: 'v1.0', name: '1.0 Test', prerelease: true }, 'win32').version, '1.0'); ok('标尺标题不影响版本识别')
 assert.strictEqual(svc.extractReleaseInfo(null, 'win32'), null); ok('null payload -> null')
 
 // ---------- E. fetchLatestRelease 失败路径 ----------
@@ -174,6 +179,64 @@ const resp = (body, status = 200) => ({ ok: status >= 200 && status < 300, statu
   res = await svc.checkForUpdate('2026.4.3', 'linux', undefined, byUrl({}))
   assert.strictEqual(res.ok, false)
   assert.strictEqual(res.reason, 'network'); ok('两个源都不可达 -> ok:false')
+
+  console.log('H. 年度稳定标尺')
+  const milestoneRelease = { tag_name: 'v1.0', name: '1.0 Test', assets: [] }
+  const laterRelease = { tag_name: 'v2027.1.1', assets: [] }
+  const ghList = svc.UPDATE_FEED.listApi
+  const giteeList = svc.GITEE_FEED.listApi
+  const milestoneOnly = byUrl({
+    [ghApi]: milestoneRelease,
+    [giteeApi]: milestoneRelease,
+    [ghList]: [milestoneRelease],
+    [giteeList]: [milestoneRelease]
+  })
+
+  res = await svc.checkForUpdate('2026.4.10', 'linux', undefined, milestoneOnly)
+  assert.strictEqual(res.ok, true)
+  assert.strictEqual(res.hasUpdate, false); ok('两端只有标尺，不向常规版推送')
+
+  res = await svc.checkForUpdate('v1.0', 'linux', undefined, byUrl({
+    [ghApi]: { tag_name: 'v2.0' },
+    [ghList]: [milestoneRelease, { tag_name: 'v2.0' }, { tag_name: 'v2026.4.10' }],
+    [giteeApi]: { tag_name: 'v2026.4.9' }
+  }))
+  assert.strictEqual(res.ok, true)
+  assert.strictEqual(res.hasUpdate, false); ok('标尺不更新到另一标尺、基线版本或更旧常规版')
+
+  res = await svc.checkForUpdate('1.0.0', 'win32', undefined, byUrl({
+    [ghApi]: laterRelease,
+    [giteeApi]: { tag_name: 'v2026.4.10' }
+  }))
+  assert.strictEqual(res.currentVersion, '1.0')
+  assert.strictEqual(res.latest.version, '2027.1.1')
+  assert.strictEqual(res.hasUpdate, true); ok('打包版本 1.0.0 可更新到后续季度版')
+
+  res = await svc.checkForUpdate('v1.0', 'linux', undefined, byUrl({
+    [giteeApi]: { tag_name: 'v2026.4.11' }
+  }))
+  assert.strictEqual(res.hasUpdate, true)
+  assert.strictEqual(res.latest.version, '2026.4.11'); ok('同年只要超过标尺基线即可更新')
+
+  res = await svc.checkForUpdate('2026.4.10', 'linux', undefined, byUrl({
+    [ghApi]: milestoneRelease,
+    [ghList]: [
+      milestoneRelease, { tag_name: 'v2026.4.11' },
+      { tag_name: 'v2027.1.3', prerelease: true }, { tag_name: 'v2027.1.4', draft: true }, laterRelease
+    ],
+    [giteeApi]: milestoneRelease,
+    [giteeList]: [milestoneRelease]
+  }))
+  assert.strictEqual(res.hasUpdate, true)
+  assert.strictEqual(res.latest.tagName, 'v2027.1.1'); ok('两端 latest 都被标尺占用时从列表取最新常规正式版')
+
+  res = await svc.checkForUpdate('2026.4.10', 'linux', undefined, byUrl({
+    [ghApi]: milestoneRelease,
+    [ghList]: [milestoneRelease],
+    [giteeApi]: laterRelease
+  }))
+  assert.strictEqual(res.hasUpdate, true)
+  assert.strictEqual(res.latest.version, '2027.1.1'); ok('只在另一源找到可用常规版时仍正常更新')
 
   console.log('\n全部通过: ' + passed + ' 项断言')
 })().catch(err => {

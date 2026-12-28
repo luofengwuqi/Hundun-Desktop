@@ -163,6 +163,14 @@ function fakeFetch (map) {
   r = await svc.resolveDownloadSources('bad', 'deb', undefined, fakeFetch({}))
   assert.strictEqual(r.reason, 'bad-target-version'); ok('目标版本非法直接拒绝')
 
+  for (const milestone of ['v1.0', '1.0.0', 'v2.0']) {
+    r = await svc.resolveDownloadSources(milestone, 'deb', undefined, async () => {
+      assert.fail('标尺版不应发起应用内更新下载')
+    })
+    assert.strictEqual(r.reason, 'bad-target-version')
+  }
+  ok('标尺 tag 和打包版本均不是应用内更新目标')
+
   r = await svc.resolveDownloadSources('2026.4.3', 'zip', undefined, fakeFetch({}))
   assert.strictEqual(r.reason, 'bad-target-kind'); ok('未知安装包类型直接拒绝')
 

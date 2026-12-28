@@ -199,8 +199,22 @@ Linux icon set `build/icons/{16…512}x<size>.png` from `logo-512.png`, then `np
 
 ## Version bump
 
-Edit `version` in `package.json`, rebuild. Artifact filenames and the NSIS version resource
-follow automatically.
+Regular iterative releases follow `YYYY.Q.N` (决策 59): edit `version` in `package.json`,
+rebuild. Artifact filenames and the NSIS version resource follow automatically.
+
+An annual **stable milestone** (决策 81) is a manually installable snapshot, not an update
+channel. The first **`v1.0`** release, titled **`1.0 Test`**, reuses the published
+`2026.4.10` packages and tags their source commit. The installed version remains `2026.4.10`.
+After user feedback confirms stability, change only the title to `1.0`. Do not overwrite
+its assets during routine releases.
+
+For a dedicated milestone build with package version `X.0.0`, pin its actual regular
+build baseline in `MILESTONE_BASELINES` in `src/main/update-service.js`. The installed
+milestone can update to regular versions above that baseline; in-app updates never target
+a milestone. Upload manually to the milestone tag until the upload script supports a
+separate tag; it currently derives the tag from `package.json`. Keep the ordinary release
+visible to older clients that only read `/releases/latest`, or ship the milestone-aware
+updater in a regular release first.
 
 ## After a successful build
 
