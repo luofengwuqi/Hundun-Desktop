@@ -7,9 +7,7 @@ const { pickZipFile, installFromZip, uninstallPlugin } = require('./plugin-insta
 const { registerSoundSettingsIPC } = require('./sound-settings')
 const { registerFastImageIPC } = require('./fast-image-ipc')
 const { registerImportIPC, getPluginFileBasePath } = require('./plugin-import')
-const gitService = require('./git-service')
-const updateService = require('./update-service')
-const updateInstaller = require('./update-installer')
+const { listDirectory } = require('./file-listing')
 const { pickFileFromArgv, createDialogAdapter, createOpenWithService } = require('./open-with')
 const { clearPersistedZoom, resetWebContentsZoom } = require('./zoom-guard')
 
@@ -800,31 +798,12 @@ function registerFastTXTIPC(pm) {
   })
 
   // 列出目录
-  ipcMain.handle('fasttxt:readDir', (event, pluginId, dirPath) => {
+  ipcMain.handle('fasttxt:readDir', async (event, pluginId, dirPath, options) => {
     const pid = senderPluginId(event)
     if (!pid) return []
     const target = safeJoin(getFastTXTBasePath(pid), dirPath || '')
     try {
-      if (!fs.existsSync(target)) return []
-      const entries = fs.readdirSync(target, { withFileTypes: true })
-      return entries
-        .filter(e => !e.name.startsWith('.'))
-        .map(e => {
-          const fullPath = path.join(target, e.name)
-          let stat = null
-          try { stat = fs.statSync(fullPath) } catch (_) {}
-          return {
-            name: e.name,
-            isDirectory: e.isDirectory(),
-            mtime: stat ? stat.mtime.getTime() : Date.now(),
-            size: stat ? stat.size : 0
-          }
-        })
-        .sort((a, b) => {
-          // 目录优先，然后按名称
-          if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1
-          return a.name.localeCompare(b.name)
-        })
+      return await listDirectory(target, { metadata: options?.metadata !== false })
     } catch (err) {
       console.error('[FastTXT] readDir error:', err)
       return []
@@ -832,15 +811,14 @@ function registerFastTXTIPC(pm) {
   })
 
   // 读取文件
-  ipcMain.handle('fasttxt:readFile', (event, pluginId, filePath) => {
+  ipcMain.handle('fasttxt:readFile', async (event, pluginId, filePath) => {
     const pid = senderPluginId(event)
     if (!pid) return null
     const target = safeJoin(getFastTXTBasePath(pid), filePath)
     try {
-      if (!fs.existsSync(target)) return null
-      return fs.readFileSync(target, 'utf-8')
+      return await fs.promises.readFile(target, 'utf-8')
     } catch (err) {
-      console.error('[FastTXT] readFile error:', err)
+      if (err.code !== 'ENOENT') console.error('[FastTXT] readFile error:', err)
       return null
     }
   })
@@ -1189,8 +1167,10 @@ ipcMain.handle('get-app-version', () => {
 // 主进程侧用真实 process.platform 选安装包资产。
 // 决策74: 顺带回报 targetKind (deb/appimage/exe/dmg), 界面据此决定「立即更新」是否可点
 ipcMain.handle('update:check', async () => {
-  const res = await updateService.checkForUpdate(app.getVersion(), process.platform)
-  return { ...res, targetKind: updateInstaller.getTargetKind() }
+  const { checkForUpdate } = require('./update-service')
+  const { getTargetKind } = require('./update-installer')
+  const res = await checkForUpdate(app.getVersion(), process.platform)
+  return { ...res, targetKind: getTargetKind() }
 })
 
 // 下载并安装更新 (决策74): 不再开浏览器 ——
@@ -1198,6 +1178,7 @@ ipcMain.handle('update:check', async () => {
 // update:install 按平台装好 (deb 走 sudo/pkexec, AppImage 原地替换, NSIS /S 静默),
 // update:relaunch 由界面在「安装完成」提示后调用。
 ipcMain.handle('update:download', async (event, version) => {
+  const updateInstaller = require('./update-installer')
   const kind = updateInstaller.getTargetKind()
   const sender = event.sender
   return updateInstaller.downloadUpdate(version, kind, (progress) => {
@@ -1206,10 +1187,12 @@ ipcMain.handle('update:download', async (event, version) => {
 })
 
 ipcMain.handle('update:install', async (event, filePath) => {
+  const updateInstaller = require('./update-installer')
   return updateInstaller.installUpdate(filePath, updateInstaller.getTargetKind())
 })
 
 ipcMain.handle('update:relaunch', async () => {
+  const updateInstaller = require('./update-installer')
   return updateInstaller.relaunch(updateInstaller.getTargetKind())
 })
 
@@ -1263,8 +1246,7 @@ ipcMain.handle('settings:remove', (event, dotted) => settingsStore.remove(dotted
 // ========== 用户数据仓库同步 (决策67) ==========
 // 只服务母程序窗口 (插件窗口无权触碰用户数据仓库)。
 // 渲染进程只能调语义化动作, 传不进 git 参数; 令牌永不回传 (只回 hasToken 布尔)。
-const { getSyncService } = require('./sync-service')
-const syncService = getSyncService()
+const getSyncService = () => require('./sync-service').getSyncService()
 
 const isMainWindowSender = (event) => {
   if (!pluginManager) return event.sender === mainWindow?.webContents
@@ -1278,13 +1260,14 @@ const syncForbidden = () => ({ ok: false, code: 'FORBIDDEN', message: '当前窗
 
 const syncErrorPayload = (err) => {
   const isGitError = err && err.name === 'GitError'
+  const { sanitize } = require('./git-service')
   // 令牌可能出现在 git 的鉴权 URL 报错里 → 统一抹掉
-  const mask = { token: (() => { try { return syncService.readToken() } catch (_) { return '' } })() }
+  const mask = { token: (() => { try { return getSyncService().readToken() } catch (_) { return '' } })() }
   return {
     ok: false,
     code: isGitError ? err.code : 'SYNC_FAILED',
-    message: gitService.sanitize(err && err.message ? err.message : String(err), mask),
-    detail: gitService.sanitize(err && err.detail ? String(err.detail) : '', mask).slice(0, 3000)
+    message: sanitize(err && err.message ? err.message : String(err), mask),
+    detail: sanitize(err && err.detail ? String(err.detail) : '', mask).slice(0, 3000)
   }
 }
 
@@ -1292,7 +1275,7 @@ const syncErrorPayload = (err) => {
 ipcMain.handle('sync:status', async (event) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await syncService.status()
+    return await getSyncService().status()
   } catch (err) {
     console.error('[Sync] status failed:', err && err.message)
     return syncErrorPayload(err)
@@ -1302,7 +1285,7 @@ ipcMain.handle('sync:status', async (event) => {
 ipcMain.handle('sync:detect', async (event, refresh) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await syncService.detectGit(!!refresh)
+    return await getSyncService().detectGit(!!refresh)
   } catch (err) {
     return syncErrorPayload(err)
   }
@@ -1312,7 +1295,7 @@ ipcMain.handle('sync:detect', async (event, refresh) => {
 ipcMain.handle('sync:preview', async (event) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await syncService.preview()
+    return await getSyncService().preview()
   } catch (err) {
     return syncErrorPayload(err)
   }
@@ -1321,7 +1304,7 @@ ipcMain.handle('sync:preview', async (event) => {
 ipcMain.handle('sync:update-config', async (event, patch) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await syncService.updateConfig(patch && typeof patch === 'object' ? patch : {})
+    return await getSyncService().updateConfig(patch && typeof patch === 'object' ? patch : {})
   } catch (err) {
     return syncErrorPayload(err)
   }
@@ -1332,7 +1315,7 @@ ipcMain.handle('sync:link', async (event, payload) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   const p = payload && typeof payload === 'object' ? payload : {}
   try {
-    return await syncService.linkRemote({
+    return await getSyncService().linkRemote({
       remoteUrl: p.remoteUrl,
       username: p.username,
       token: p.token,
@@ -1350,7 +1333,7 @@ ipcMain.handle('sync:gitee-create', async (event, payload) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   const p = payload && typeof payload === 'object' ? payload : {}
   try {
-    return await syncService.createGiteeRepo({ token: p.token, name: p.name, private: p.private !== false })
+    return await getSyncService().createGiteeRepo({ token: p.token, name: p.name, private: p.private !== false })
   } catch (err) {
     console.error('[Sync] gitee create failed:', err && err.message)
     return syncErrorPayload(err)
@@ -1381,34 +1364,34 @@ const needsConfirm = () => ({
 ipcMain.handle('sync:unlink', (event, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {}
   if (p.confirm !== true) return needsConfirm()
-  return runAction(event, () => syncService.unlinkRemote())
+  return runAction(event, () => getSyncService().unlinkRemote())
 })
 
 // 从云端拉取到本地: fetch + merge (不推送)
-ipcMain.handle('sync:pull', (event) => runAction(event, () => syncService.pull()))
+ipcMain.handle('sync:pull', (event) => runAction(event, () => getSyncService().pull()))
 
 // 从本地推送到云端: commit + push (不拉取不合并)
-ipcMain.handle('sync:push', (event) => runAction(event, () => syncService.push()))
+ipcMain.handle('sync:push', (event) => runAction(event, () => getSyncService().push()))
 
 // 从云端覆盖到本地 (破坏性): 先打备份 tag 再 reset --hard
 ipcMain.handle('sync:overwrite-local', (event, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {}
   if (p.confirm !== true) return needsConfirm()
-  return runAction(event, () => syncService.overwriteLocal())
+  return runAction(event, () => getSyncService().overwriteLocal())
 })
 
 // 从本地覆盖到云端 (破坏性): 先打备份 tag 再 push --force
 ipcMain.handle('sync:overwrite-remote', (event, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {}
   if (p.confirm !== true) return needsConfirm()
-  return runAction(event, () => syncService.overwriteRemote())
+  return runAction(event, () => getSyncService().overwriteRemote())
 })
 
 // 冲突解决: local (保留本地) / cloud (采用云端)。只按文件取值, 不做整体 reset。
 ipcMain.handle('sync:resolve', async (event, strategy) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await syncService.resolveConflicts(strategy)
+    return await getSyncService().resolveConflicts(strategy)
   } catch (err) {
     console.error('[Sync] resolve failed:', err && err.message)
     return syncErrorPayload(err)

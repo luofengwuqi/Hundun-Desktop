@@ -209,6 +209,30 @@ app.whenReady().then(async () => {
     await js(`closeEditor(); true`);
     await sleep(300);
     check('txt 关闭正常', await js(`currentView === 'main'`));
+
+    console.log('== 10. long text gutter ==');
+    fss.writeFileSync(path.join(DATA_ROOT, 'long.txt'), Array(30000).fill('sample').join('\n'));
+    await js(`(async () => {
+      await loadFilesFromDisk();
+      await openFile(files.find(file => file.name === 'long.txt'));
+      return true;
+    })()`);
+    check('统计包含全部行，但只创建可见行号', await waitFor(`
+      getLineCount() === 30000 && lineNumbers.querySelectorAll('.line-num').length > 0
+        && lineNumbers.querySelectorAll('.line-num').length < 60
+    `));
+    await js(`editorTextarea.scrollTop = editorTextarea.scrollHeight; renderLineNumbers(); true`);
+    check('滚动到底可选中最后一行', await waitFor(`!!lineNumbers.querySelector('[data-line="30000"]')`));
+    await js(`lineNumbers.querySelector('[data-line="30000"]').click(); true`);
+    check('末行书签写入磁盘', await waitFor(`(async () => {
+      const raw = await fsAPI().readFile(BOOKMARKS_FILE);
+      return raw && JSON.parse(raw)['long.txt']?.includes(30000);
+    })()`));
+    await js(`adjustEditorFontSize(2); editorTextarea.scrollTop = editorTextarea.scrollHeight; renderLineNumbers(); true`);
+    check('缩放后末行书签仍对齐', await js(`
+      !!lineNumbers.querySelector('[data-line="30000"].has-bookmark')
+        && Math.abs(editorTextarea.scrollTop - lineNumbers.scrollTop) < 2
+    `));
   } catch (err) {
     check('测试执行未抛异常', false, err && err.stack ? err.stack.split('\n').slice(0, 3).join(' | ') : String(err));
   }

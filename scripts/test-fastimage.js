@@ -642,11 +642,17 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   await until('return to home', () => evaluate(`!document.querySelector('#home').hidden`))
 
   const jpegBefore = await fs.readFile(files.jpeg)
-  await evaluate(`(() => {
-    const event = new Event('drop', { bubbles: true, cancelable: true })
-    Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [{ path: ${JSON.stringify(files.jpeg)} }] } })
-    document.querySelector('#home').dispatchEvent(event)
-  })()`)
+  const debuggerApi = window.webContents.debugger
+  debuggerApi.attach('1.3')
+  try {
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await debuggerApi.sendCommand('Input.dispatchDragEvent', {
+        type, x: 320, y: 240, data: { items: [], files: [files.jpeg], dragOperationsMask: 16 }
+      })
+    }
+  } finally {
+    debuggerApi.detach()
+  }
   await waitPage(1)
   const libraryJpeg = path.join(libraryDir, path.basename(files.jpeg))
   await assert.rejects(fs.access(files.jpeg))
@@ -1082,6 +1088,146 @@ async function verifyHomeOperations(manager, root) {
   window.close()
   await until('home operations window closed', () => window.isDestroyed())
   console.log('PASS footer keyboard navigation, rename selection/format guard, drag reorder, trash restore, and shred confirm')
+}
+
+async function verifyLongFileList(manager, root) {
+  const libraryDir = path.join(root, 'plugins', 'fast-image', 'file')
+  const names = Array.from({ length: 500 }, (_, index) => `fixture-${String(index).padStart(3, '0')}.png`)
+  await Promise.all(names.map(name => fs.writeFile(path.join(libraryDir, name), '')))
+  const win = await manager.startPlugin('fast-image')
+  win.webContents.setBackgroundThrottling(false)
+  const evaluate = source => win.webContents.executeJavaScript(source, true)
+  const fileCard = name => `document.querySelector('.file-card[data-file-name="${name}"]')`
+  const scroll = offset => evaluate(`document.querySelector('#fileGrid').scrollTop = ${offset}`)
+  await until('large file library listed', () => evaluate(`!!${fileCard(names[0])}`))
+  assert.ok(await evaluate(`document.querySelectorAll('.file-card').length < 60`))
+
+  await evaluate(`(() => {
+    const search = document.querySelector('#search')
+    search.focus()
+    search.value = 'FiXtUrE-'
+    search.dispatchEvent(new Event('input'))
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    for (let row = 0; row < 30; row++) {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    }
+  })()`)
+  assert.equal(await evaluate(`document.activeElement.dataset.fileName`), 'fixture-090.png')
+  assert.ok(await evaluate(`document.querySelector('#fileGrid').scrollTop > 1000`))
+  assert.ok(await evaluate(`document.querySelectorAll('.file-card').length < 60`))
+
+  await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true }))`)
+  const renameInput = 'document.querySelector(".file-rename-input")'
+  assert.equal(await evaluate(`${renameInput}.selectionEnd`), 'fixture-090'.length)
+  await scroll('document.querySelector("#fileGrid").scrollHeight')
+  await until('last file rendered across scroll', () => evaluate(`!!${fileCard(names.at(-1))}`))
+  assert.equal(await evaluate(`document.activeElement === ${renameInput}`), true)
+  await evaluate(`${renameInput}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+  await evaluate(`(() => {
+    const search = document.querySelector('#search')
+    search.value = ''
+    search.dispatchEvent(new Event('input'))
+  })()`)
+  await until('first file rendered again', () => evaluate(`!!${fileCard(names[0])}`))
+
+  win.setSize(540, 540)
+  await until('narrow layout reflows to two columns', () => evaluate(`(() => {
+    const [first, second, third] = [...document.querySelectorAll('.file-card')].slice(0, 3)
+      .map(card => card.getBoundingClientRect())
+    return first && second && third && first.top === second.top && third.top > first.top
+  })()`))
+  await evaluate(`(() => {
+    window.testDrag = new DataTransfer()
+    ${fileCard(names[0])}.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: window.testDrag }))
+  })()`)
+  await scroll('document.querySelector("#fileGrid").scrollHeight')
+  await until('last file rendered while dragging', () => evaluate(`!!${fileCard(names.at(-1))}`))
+  await evaluate(`(() => {
+    const source = ${fileCard(names[0])}
+    const target = ${fileCard(names.at(-1))}
+    const rect = target.getBoundingClientRect()
+    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: window.testDrag,
+      clientX: rect.left + rect.width * 0.75, clientY: rect.top + rect.height / 2 }))
+    source.dispatchEvent(new DragEvent('dragend', { bubbles: true }))
+    delete window.testDrag
+  })()`)
+  await until('drop on an offscreen page persists', async () => {
+    const { active } = JSON.parse(await fs.readFile(path.join(libraryDir, '.order.json'), 'utf8'))
+    return active.indexOf(names[0]) === active.indexOf(names.at(-1)) + 1
+  })
+  win.close()
+  await until('large file library window closed', () => win.isDestroyed())
+  await Promise.all(names.map(name => fs.unlink(path.join(libraryDir, name))))
+  console.log('PASS bounded file cards, narrow grid, cross-viewport keyboard navigation, rename and drag reorder')
+}
+
+async function verifyPdfRasterCache(manager) {
+  const pdf = await PDFDocument.create()
+  for (let index = 0; index < 3; index++) pdf.addPage([60, 80])
+  const input = Buffer.from(await pdf.save()).toString('base64')
+  const win = await manager.startPlugin('fast-image')
+  win.webContents.setBackgroundThrottling(false)
+  const evaluate = source => win.webContents.executeJavaScript(source, true)
+  await until('FastImage model loaded for PDF cache', () => evaluate(`!!window.FastImageModel`))
+  const result = await evaluate(`(async () => {
+    const assets = (await hundun.fastImage.pdfAssets()).data
+    const model = new FastImageModel.ImageDocument({
+      format: 'pdf', bytes: Buffer.from(${JSON.stringify(input)}, 'base64')
+    })
+    await model.load(async () => assets)
+    const originalRasterize = model.rasterize.bind(model)
+    const requests = []
+    model.rasterize = (index, cache) => {
+      requests.push(index)
+      return originalRasterize(index, cache)
+    }
+    const stroke = (page, color) => ({ kind: 'add', page, annotation: {
+      kind: 'pen', id: String(page), points: [[10, 20], [30, 20]], color, width: 8,
+      bounds: { x: 6, y: 16, width: 28, height: 8 }
+    } })
+    const actions = [stroke(0, '#ff0000'), stroke(1, '#0000ff'), stroke(2, '#00ff00'), {
+      kind: 'move-pixels', page: 0, toPage: 1,
+      rect: { x: 6, y: 16, width: 28, height: 8 },
+      target: { x: 6, y: 36, width: 28, height: 8 }
+    }, { kind: 'delete-page', page: 0 }]
+    const engine = await import(assets.engine)
+    const results = []
+    try {
+      for (const cursor of [3, 4, 5, 3, 4, 4]) {
+        const data = await model.encode({ actions, cursor })
+        const rasterized = requests.splice(0).sort()
+        const loading = engine.getDocument({ data })
+        try {
+          const output = await loading.promise
+          const page = await output.getPage(cursor === 5 ? 1 : 2)
+          const viewport = page.getViewport({ scale: 2 })
+          const canvas = document.createElement('canvas')
+          canvas.width = viewport.width
+          canvas.height = viewport.height
+          const ctx = canvas.getContext('2d')
+          await page.render({ canvasContext: ctx, viewport }).promise
+          results.push({
+            rasterized, count: output.numPages,
+            pixel: Array.from(ctx.getImageData(20, 40, 1, 1).data)
+          })
+        } finally {
+          await loading.destroy()
+        }
+      }
+    } finally {
+      await model.dispose()
+    }
+    return results
+  })()`)
+  assert.deepEqual(result.map(save => save.rasterized), [[0, 1, 2], [0, 1], [0, 1], [0, 1], [0, 1], []])
+  assert.deepEqual(result.map(save => save.count), [3, 3, 2, 3, 3, 3])
+  assert.deepEqual(result.map(save => save.pixel), [
+    [255, 255, 255, 255], [255, 0, 0, 255], [255, 0, 0, 255],
+    [255, 255, 255, 255], [255, 0, 0, 255], [255, 0, 0, 255]
+  ])
+  win.close()
+  await until('PDF cache test window closed', () => win.isDestroyed())
+  console.log('PASS PDF export reuses independent rasters and invalidates cross-page moves, deletion, undo and redo')
 }
 
 async function verifyThemeAndTransition(manager) {
@@ -2275,6 +2421,38 @@ async function verifyPdfDualVersion(manager, root, chooseFile) {
   console.log('PASS PDF hidden/visible dual versions, workspace marker, rename reconnect, and copy isolation')
 }
 
+async function verifyScannedPdf(manager, libraryDir) {
+  const filename = 'scanned-shared-image.pdf'
+  const pdf = await PDFDocument.create()
+  const image = await pdf.embedJpg(nativeImage.createFromBuffer(png(0xffff0000)).toJPEG(90))
+  for (let index = 0; index < 4; index++) {
+    const page = pdf.addPage([180, 500])
+    page.drawImage(image, { x: 0, y: 0, width: 180, height: 500 })
+  }
+  await fs.writeFile(path.join(libraryDir, filename), await pdf.save())
+  const win = await manager.startPlugin('fast-image')
+  win.webContents.setBackgroundThrottling(false)
+  const evaluate = code => win.webContents.executeJavaScript(code)
+  const selector = `[data-file-name="${filename}"]`
+  await until('scanned PDF is listed', () => evaluate(`!!document.querySelector(${JSON.stringify(selector)})`))
+  await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  for (const index of [0, 3, 1]) {
+    const page = `.page[data-page="${index}"]`
+    await until(`scanned page ${index} exists`, () => evaluate(`!!document.querySelector(${JSON.stringify(page)})`))
+    await evaluate(`document.querySelector(${JSON.stringify(page)}).scrollIntoView({ block: 'center' })`)
+    await until(`scanned page ${index} contains its image`, () => evaluate(`(() => {
+      const canvas = document.querySelector(${JSON.stringify(`${page} canvas`)})
+      if (canvas.width <= 1) return false
+      const pixel = canvas.getContext('2d').getImageData(40, 40, 1, 1).data
+      return pixel[0] > 230 && pixel[1] < 20 && pixel[2] < 20
+    })()`))
+  }
+  win.close()
+  await until('scanned PDF window closed', () => win.isDestroyed())
+  await fs.unlink(path.join(libraryDir, filename))
+  console.log('PASS shared JPEGs render on multiple pages of a scanned PDF')
+}
+
 let scratch
 fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   scratch = root
@@ -2337,12 +2515,15 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   await until('native close completes after save', () => window.isDestroyed())
   assert.notDeepEqual(await fs.readFile(libraryPdf), pdfBeforeClose)
   console.log('PASS native window close commits and saves the active text box')
+  await verifyScannedPdf(manager, libraryDir)
   picked = path.join(root, 'crash.png')
   const crashImage = png(0xff000000)
   await fs.writeFile(picked, crashImage)
   await verifyRendererCrash(manager, root, picked, crashImage, file => { picked = file })
   await verifyToolPreferences(manager, root)
   await verifyHomeOperations(manager, root)
+  await verifyLongFileList(manager, root)
+  await verifyPdfRasterCache(manager)
   await verifyDrawersAndPageEditing(manager, root, file => { picked = file })
   await verifyCrossPageEditing(manager, root, file => { picked = file })
   await verifyImageLayersAndRotation(manager, root, file => { picked = file })

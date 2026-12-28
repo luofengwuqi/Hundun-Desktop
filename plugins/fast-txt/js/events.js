@@ -54,6 +54,33 @@
     // File list drag
     fileList.addEventListener('dragover', handleListDragOver);
     fileList.addEventListener('drop', handleListDrop);
+    fileList.addEventListener('click', (e) => {
+      const card = e.target.closest('.ftxt-file-card');
+      if (!card || !fileList.contains(card)) return;
+      const file = files.find(entry => entry.id === card.dataset.fileId);
+      if (!file) return;
+      if (e.target.closest('.file-rename-btn')) {
+        e.stopPropagation();
+        if (!isTrashMode) startRename(file);
+        return;
+      }
+      handleFileClick(file);
+    });
+    fileList.addEventListener('dblclick', (e) => {
+      const card = e.target.closest('.ftxt-file-card');
+      if (!card || !fileList.contains(card) || e.target.closest('.file-rename-btn')) return;
+      const file = files.find(entry => entry.id === card.dataset.fileId);
+      if (!file) return;
+      e.preventDefault();
+      if (!isTrashMode && !file.isFolder) startRename(file);
+    });
+    fileList.addEventListener('dragstart', (e) => {
+      const card = e.target.closest('.ftxt-file-card');
+      if (!card || !fileList.contains(card)) return;
+      const file = files.find(entry => entry.id === card.dataset.fileId);
+      if (file) handleFileDragStart(e, file);
+    });
+    fileList.addEventListener('dragend', () => handleFileDragEnd());
 
     // Breadcrumb back
     breadcrumbBack.addEventListener('click', () => exitFolderMode());
@@ -97,6 +124,7 @@
     let _lastEditorContent = '';
     editorTextarea.addEventListener('input', (e) => {
       const newContent = e.target.value;
+      const previousLineCount = getLineCount();
       // 内容变化时保存撤销状态
       if (newContent !== _lastEditorContent) {
         pushUndoState();
@@ -104,7 +132,7 @@
       }
       editorContent = newContent;
       renderEditorStatus();
-      renderLineNumbers();
+      if (getLineCount() !== previousLineCount) scheduleLineNumbersRender();
       // Update find matches if find bar is open
       if (findBarVisible && findInput.value) {
         performFind();
@@ -156,7 +184,7 @@
 
     // 行号跟随textarea滚动同步
     editorTextarea.addEventListener('scroll', () => {
-      lineNumbers.scrollTop = editorTextarea.scrollTop;
+      renderLineNumbers();
     });
 
     // 阻止行号区域被鼠标滚轮单独滚动，将滚轮事件转发给textarea

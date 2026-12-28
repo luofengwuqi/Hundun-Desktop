@@ -10,6 +10,9 @@
   const homeFooter = document.getElementById('homeFooter')
   const editorView = document.getElementById('editor')
   const grid = document.getElementById('fileGrid')
+  const gridItems = document.createElement('div')
+  gridItems.className = 'file-grid-items'
+  grid.appendChild(gridItems)
   const search = document.getElementById('search')
   const openButton = document.getElementById('openBtn')
   const trashButton = document.getElementById('trashBtn')
@@ -45,6 +48,12 @@
   let renamingName = null
   let draggingName = null
   let confirmResolver = null
+  let visibleFiles = []
+  let fileColumns = 3
+  let fileRowStep = 58
+  let draggingIndex = -1
+  let scrollFrame = null
+  const cards = new Map()
   let themePreference = localStorage.getItem('fast-image-theme')
   let hostTheme = host.host.initialTheme || null
   let localThemeChanged = false
@@ -65,10 +74,14 @@
   }
 
   function showToast(label, values) {
+    showToastMessage(text(label, values))
+  }
+
+  function showToastMessage(message) {
     clearTimeout(toastTimer)
     toast.hidden = false
     toast.classList.toggle('editor-toast', !editorView.hidden)
-    toast.textContent = text(label, values)
+    toast.textContent = message
     toastTimer = setTimeout(() => { toast.hidden = true }, 3800)
   }
 
@@ -91,9 +104,14 @@
     return view === 'trash' ? trash : files
   }
 
-  function shownFiles() {
+  function filterEntries() {
     const filter = search.value.trim().toLowerCase()
-    return currentEntries().filter(file => file.name.toLowerCase().includes(filter))
+    const entries = currentEntries()
+    return filter ? entries.filter(file => file.searchName.includes(filter)) : entries
+  }
+
+  function indexEntries(entries) {
+    return Array.isArray(entries) ? entries.map(file => ({ ...file, searchName: file.name.toLowerCase() })) : []
   }
 
   function formatLabel(file) {
@@ -153,109 +171,162 @@
     return empty
   }
 
-  function renderFiles() {
-    const list = shownFiles()
-    active = window.FastImageModel.clamp(active, 0, Math.max(0, list.length - 1))
-    grid.replaceChildren()
+  function renderFiles(list = filterEntries()) {
+    visibleFiles = list
+    active = window.FastImageModel.clamp(active, 0, Math.max(0, visibleFiles.length - 1))
+    cards.clear()
+    gridItems.replaceChildren()
 
-    if (!list.length) {
-      grid.appendChild(renderEmptyState())
-      updateFooter()
-      return
-    }
-
-    list.forEach((file, index) => {
-      const card = document.createElement('div')
-      card.className = 'file-card'
-      card.dataset.fileName = file.name
-      card.draggable = true
-      card.setAttribute('role', 'button')
-      card.tabIndex = -1
-      card.classList.toggle('selected', selectedRow === 0 && index === active)
-      card.classList.toggle('dragging', draggingName === file.name)
-      card.classList.toggle('is-deleted', view === 'trash')
-      card.title = file.path
-
-      const format = document.createElement('strong')
-      format.className = 'file-format'
-      format.textContent = formatLabel(file)
-      const label = document.createElement('span')
-      label.className = 'file-name'
-      label.textContent = file.name
-      card.append(format, label)
-
-      if (view === 'trash') {
-        const badge = document.createElement('span')
-        badge.className = 'file-deleted-badge'
-        badge.textContent = text('deletedBadge')
-        card.appendChild(badge)
-      } else {
-        const renameButton = document.createElement('button')
-        renameButton.type = 'button'
-        renameButton.className = 'file-rename-btn'
-        renameButton.title = text('rename')
-        renameButton.setAttribute('aria-label', text('rename'))
-        renameButton.textContent = '✎'
-        renameButton.addEventListener('click', event => {
-          event.preventDefault()
-          event.stopPropagation()
-          startRename(file)
-        })
-        card.appendChild(renameButton)
-      }
-
-      card.addEventListener('click', () => {
-        if (renamingName) return
-        selectedRow = 0
-        active = index
-        updateFooterFocus()
-        if (view === 'trash') restoreFile(file)
-        else openLibraryFile(file.path)
-      })
-      card.addEventListener('focus', () => selectCard(index, false))
-      card.addEventListener('dragstart', event => {
-        if (renamingName) {
-          event.preventDefault()
-          return
-        }
-        draggingName = file.name
-        if (event.dataTransfer) {
-          event.dataTransfer.effectAllowed = 'move'
-          event.dataTransfer.setData('text/plain', file.name)
-          event.dataTransfer.setData('application/x-fastimage-file', file.name)
-        }
-        card.classList.add('dragging')
-      })
-      card.addEventListener('dragend', () => {
-        draggingName = null
-        card.classList.remove('dragging')
-        trashZone.classList.remove('drag-over')
-        shredderZone.classList.remove('drag-over')
-      })
-      grid.appendChild(card)
-    })
+    if (!visibleFiles.length) gridItems.appendChild(renderEmptyState())
+    updateGridLayout()
     updateFooter()
   }
 
-  function selectCard(index, focus = false) {
-    const list = shownFiles()
-    if (!list.length) return
-    selectedRow = 0
-    active = window.FastImageModel.clamp(index, 0, list.length - 1)
-    Array.from(grid.children).forEach((card, offset) => {
-      card.classList.toggle('selected', selectedRow === 0 && offset === active)
-    })
-    updateFooterFocus()
-    if (focus) {
-      const card = grid.children[active]
-      if (card) card.focus()
+  function createCard(file, index) {
+    const card = document.createElement('div')
+    card.className = 'file-card'
+    card.dataset.fileName = file.name
+    card.dataset.index = index
+    card.draggable = true
+    card.setAttribute('role', 'button')
+    card.tabIndex = -1
+    card.classList.toggle('selected', selectedRow === 0 && index === active)
+    card.classList.toggle('dragging', draggingName === file.name)
+    card.classList.toggle('is-deleted', view === 'trash')
+    card.title = file.path
+
+    const format = document.createElement('strong')
+    format.className = 'file-format'
+    format.textContent = formatLabel(file)
+    const label = document.createElement('span')
+    label.className = 'file-name'
+    label.textContent = file.name
+    card.append(format, label)
+
+    if (view === 'trash') {
+      const badge = document.createElement('span')
+      badge.className = 'file-deleted-badge'
+      badge.textContent = text('deletedBadge')
+      card.appendChild(badge)
+    } else {
+      const renameButton = document.createElement('button')
+      renameButton.type = 'button'
+      renameButton.className = 'file-rename-btn'
+      renameButton.title = text('rename')
+      renameButton.setAttribute('aria-label', text('rename'))
+      renameButton.textContent = '✎'
+      renameButton.addEventListener('click', event => {
+        event.preventDefault()
+        event.stopPropagation()
+        startRename(file)
+      })
+      card.appendChild(renameButton)
     }
+
+    card.addEventListener('click', () => {
+      if (renamingName) return
+      selectCard(index)
+      if (view === 'trash') restoreFile(file)
+      else openLibraryFile(file.path)
+    })
+    card.addEventListener('focus', () => selectCard(index))
+    card.addEventListener('dragstart', event => {
+      if (renamingName) {
+        event.preventDefault()
+        return
+      }
+      draggingName = file.name
+      draggingIndex = index
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', file.name)
+        event.dataTransfer.setData('application/x-fastimage-file', file.name)
+      }
+      card.classList.add('dragging')
+    })
+    card.addEventListener('dragend', () => {
+      clearDrag()
+      trashZone.classList.remove('drag-over')
+      shredderZone.classList.remove('drag-over')
+    })
+    return card
+  }
+
+  function clearDrag() {
+    cards.get(draggingIndex)?.classList.remove('dragging')
+    draggingName = null
+    draggingIndex = -1
+  }
+
+  function positionCard(card, index) {
+    card.style.setProperty('--row', Math.floor(index / fileColumns))
+    card.style.setProperty('--column', index % fileColumns)
+  }
+
+  function updateGridLayout() {
+    if (home.hidden) return
+    const style = getComputedStyle(grid)
+    const columns = Number(style.getPropertyValue('--file-columns'))
+    const height = parseFloat(style.getPropertyValue('--file-row-height'))
+    const fileGap = parseFloat(style.getPropertyValue('--file-gap'))
+    fileRowStep = height + fileGap
+    if (fileColumns !== columns) {
+      fileColumns = columns
+      for (const [index, card] of cards) positionCard(card, index)
+    }
+    const rows = Math.ceil(visibleFiles.length / fileColumns)
+    gridItems.style.height = rows ? `${rows * fileRowStep - fileGap}px` : ''
+    renderGridWindow()
+  }
+
+  function renderGridWindow() {
+    if (!visibleFiles.length || home.hidden) return
+    const firstRow = Math.max(0, Math.floor(grid.scrollTop / fileRowStep) - 2)
+    const lastRow = Math.ceil((grid.scrollTop + grid.clientHeight) / fileRowStep) + 2
+    const start = firstRow * fileColumns
+    const end = Math.min(lastRow * fileColumns, visibleFiles.length)
+    const focused = Number(document.activeElement?.closest('.file-card')?.dataset.index)
+    for (const [index, card] of cards) {
+      if ((index >= start && index < end) || index === focused || index === draggingIndex) continue
+      card.remove()
+      cards.delete(index)
+    }
+    let next = null
+    for (const [index, card] of cards) {
+      if (index >= end && (!next || index < Number(next.dataset.index))) next = card
+    }
+    for (let index = end - 1; index >= start; index--) {
+      let card = cards.get(index)
+      if (!card) {
+        card = createCard(visibleFiles[index], index)
+        positionCard(card, index)
+        cards.set(index, card)
+        gridItems.insertBefore(card, next)
+      }
+      next = card
+    }
+  }
+
+  function selectCard(index, focus = false) {
+    if (!visibleFiles.length) return
+    const previous = cards.get(active)
+    selectedRow = 0
+    active = window.FastImageModel.clamp(index, 0, visibleFiles.length - 1)
+    if (focus && !cards.has(active)) {
+      grid.scrollTop = Math.floor(active / fileColumns) * fileRowStep
+      renderGridWindow()
+    }
+    const card = cards.get(active)
+    if (previous !== card) previous?.classList.remove('selected')
+    card?.classList.add('selected')
+    updateFooterFocus()
+    if (focus) card?.focus()
   }
 
   function focusFooterButton(index, focusDom = true) {
     selectedRow = 1
     footerIndex = window.FastImageModel.clamp(index, 0, footerButtons.length - 1)
-    Array.from(grid.children).forEach(card => card.classList.remove('selected'))
+    cards.get(active)?.classList.remove('selected')
     updateFooterFocus()
     if (focusDom) {
       const button = footerButtons[footerIndex]
@@ -265,12 +336,12 @@
 
   async function refreshLibrary({ preserveSelection = true, selectName = null } = {}) {
     try {
-      const previous = selectName || (preserveSelection ? currentEntries()[active]?.name : null)
+      const previous = selectName || (preserveSelection ? visibleFiles[active]?.name : null)
       const data = await call('library')
-      files = Array.isArray(data.files) ? data.files : []
-      trash = Array.isArray(data.trash) ? data.trash : []
+      files = indexEntries(data.files)
+      trash = indexEntries(data.trash)
       libraryRoot = data.root || ''
-      const list = currentEntries()
+      const list = filterEntries()
       const nextIndex = previous ? list.findIndex(file => file.name === previous) : -1
       active = nextIndex >= 0 ? nextIndex : Math.min(active, Math.max(0, list.length - 1))
       renderFiles()
@@ -295,41 +366,50 @@
     homeStatus.textContent = text('importing')
     const imported = []
     let failed = 0
+    let retained = 0
     let openTarget = null
     try {
       if (!libraryRoot) await refreshLibrary({ preserveSelection: false })
-      if (!libraryRoot) return
+      if (!libraryRoot) {
+        showToast('importFailed', { count: paths.length })
+        return
+      }
       const seen = new Set()
       for (const source of paths) {
         if (typeof source !== 'string' || !source || seen.has(source)) continue
         seen.add(source)
         const resolved = nodePath.resolve(source)
-        const insideLibrary = resolved === libraryRoot || resolved.startsWith(libraryRoot + nodePath.sep)
-        if (insideLibrary && nodePath.dirname(resolved) === libraryRoot) {
+        if (!nodePath.relative(libraryRoot, nodePath.dirname(resolved))) {
           imported.push({ name: nodePath.basename(resolved), path: resolved })
           continue
         }
         let result = null
         try {
-          if (host.imports && host.imports.importFile) result = await host.imports.importFile(source, '')
+          if (host.imports && host.imports.importFile) result = await host.imports.importFile(resolved, '')
         } catch (error) {
           console.warn('[FastImage] import failed:', error)
         }
         if (result && result.ok && result.name) {
           imported.push({ name: result.name, path: nodePath.join(libraryRoot, result.name) })
+          if (result.sourceRetained) retained++
         } else {
           failed++
         }
       }
 
       if (imported.length) {
+        view = 'active'
+        search.value = ''
         await refreshLibrary({ preserveSelection: false, selectName: imported[0].name })
       } else {
         await refreshLibrary()
       }
-      if (imported.length) showToast('imported', { count: imported.length })
-      if (failed) showToast('importFailed', { count: failed })
-      if (skipped) showToast('importSkipped', { count: skipped })
+      const messages = []
+      if (imported.length) messages.push(text('imported', { count: imported.length }))
+      if (failed) messages.push(text('importFailed', { count: failed }))
+      if (skipped) messages.push(text('importSkipped', { count: skipped }))
+      if (retained) messages.push(text('importSourceRetained', { count: retained }))
+      if (messages.length) showToastMessage(messages.join(' · '))
       if (imported.length === 1 && autoOpenSingle) openTarget = imported[0].path
     } finally {
       importing = false
@@ -443,19 +523,18 @@
 
   function startRename(file) {
     if (renamingName || view !== 'active' || opening || importing) return
-    const target = files.find(entry => entry.name === file.name)
-    if (!target) return
-    const visible = shownFiles()
-    const index = visible.findIndex(entry => entry.name === target.name)
-    const card = grid.children[index]
+    const index = visibleFiles.indexOf(file)
+    if (index < 0) return
+    if (!cards.has(index)) selectCard(index, true)
+    const card = cards.get(index)
     const nameElement = card?.querySelector('.file-name')
     if (!nameElement) return
     playSound('click')
-    renamingName = target.name
+    renamingName = file.name
     const input = document.createElement('input')
     input.type = 'text'
     input.className = 'file-rename-input'
-    input.value = target.name
+    input.value = file.name
     nameElement.textContent = ''
     nameElement.appendChild(input)
     input.focus()
@@ -467,7 +546,7 @@
       event.stopPropagation()
       if (event.key === 'Enter') {
         event.preventDefault()
-        finishRename(target.name, input.value)
+        finishRename(file.name, input.value)
       } else if (event.key === 'Escape') {
         event.preventDefault()
         cancelRename()
@@ -475,7 +554,7 @@
     })
     input.addEventListener('blur', () => {
       setTimeout(() => {
-        if (renamingName === target.name) finishRename(target.name, input.value)
+        if (renamingName === file.name) finishRename(file.name, input.value)
       }, 100)
     })
   }
@@ -606,7 +685,7 @@
       if (!name || !files.some(file => file.name === name)) return
       event.preventDefault()
       event.stopPropagation()
-      draggingName = null
+      clearDrag()
       trashZone.classList.remove('drag-over')
       await moveFileToTrash(name)
     })
@@ -624,7 +703,7 @@
       if (!name || !trash.some(file => file.name === name)) return
       event.preventDefault()
       event.stopPropagation()
-      draggingName = null
+      clearDrag()
       shredderZone.classList.remove('drag-over')
       await shredFile(name)
     })
@@ -639,25 +718,26 @@
         event.dataTransfer?.getData('text/plain')
       if (!name || search.value.trim()) return
       const list = currentEntries()
-      if (!list.some(file => file.name === name)) return
+      const sourceIndex = list.findIndex(file => file.name === name)
+      if (sourceIndex < 0) return
       event.preventDefault()
-      draggingName = null
-      const cards = Array.from(grid.querySelectorAll('.file-card'))
-      if (cards.length < 2) return
+      clearDrag()
+      renderGridWindow()
+      const targets = [...gridItems.children]
+      if (targets.length < 2) return
       const remaining = list.map(file => file.name).filter(item => item !== name)
       let insertion = remaining.length
       let bestDistance = Infinity
-      for (const card of cards) {
-        const cardName = card.dataset.fileName
-        if (cardName === name) continue
+      for (const card of targets) {
+        const index = Number(card.dataset.index)
+        if (index === sourceIndex) continue
         const rect = card.getBoundingClientRect()
         const centerX = rect.left + rect.width / 2
         const centerY = rect.top + rect.height / 2
         const distance = Math.hypot(event.clientX - centerX, event.clientY - centerY)
         if (distance < bestDistance) {
           bestDistance = distance
-          const targetIndex = remaining.indexOf(cardName)
-          if (targetIndex < 0) continue
+          const targetIndex = index > sourceIndex ? index - 1 : index
           const before = event.clientY < centerY - 2 ||
             (Math.abs(event.clientY - centerY) <= rect.height / 2 && event.clientX < centerX)
           insertion = before ? targetIndex : targetIndex + 1
@@ -732,8 +812,18 @@
     updateFooterFocus()
   })
   search.addEventListener('input', () => {
+    const previous = active
     active = 0
-    renderFiles()
+    grid.scrollTop = 0
+    const list = filterEntries()
+    if (list.length && list.length === visibleFiles.length &&
+        list.every((file, index) => file === visibleFiles[index])) {
+      if (previous !== active) cards.get(previous)?.classList.remove('selected')
+      renderGridWindow()
+      cards.get(active)?.classList.toggle('selected', selectedRow === 0)
+    } else {
+      renderFiles(list)
+    }
   })
   search.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
@@ -750,7 +840,7 @@
       event.preventDefault()
       event.stopPropagation()
       search.blur()
-      const file = shownFiles()[active] || shownFiles()[0]
+      const file = visibleFiles[active] || visibleFiles[0]
       if (file) {
         if (view === 'trash') restoreFile(file)
         else openLibraryFile(file.path)
@@ -763,12 +853,22 @@
     }
   })
 
+  grid.addEventListener('scroll', () => {
+    if (scrollFrame !== null) return
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = null
+      renderGridWindow()
+    })
+  }, { passive: true })
+  new ResizeObserver(updateGridLayout).observe(grid)
+
   setupConfirmDialog()
   setupInternalDrag()
   window.FastImageImporter.setup({
-    isEnabled: () => !editor.document && !opening && !importing,
+    isEnabled: () => !editor.document && !opening && !importing && !confirmDialog.open && !renamingName,
     onPaths: (paths, skipped) => importPaths(paths, { skipped, autoOpenSingle: true }),
-    onNone: () => showToast('importNone')
+    onNone: () => showToast('importNone'),
+    onBusy: () => { if (!editor.document) showToast('importBusy') }
   })
 
   document.addEventListener('keydown', event => {
@@ -803,7 +903,7 @@
       return
     }
     if (key === 'm' && selectedRow === 0 && view === 'active') {
-      const file = shownFiles()[active]
+      const file = visibleFiles[active]
       if (file) {
         event.preventDefault()
         startRename(file)
@@ -811,7 +911,7 @@
       return
     }
     if ((key === 'delete' || key === 'backspace') && selectedRow === 0 && view === 'active') {
-      const file = shownFiles()[active]
+      const file = visibleFiles[active]
       if (file) {
         event.preventDefault()
         moveFileToTrash(file.name)
@@ -825,7 +925,7 @@
     }
     if (key === 'enter') {
       event.preventDefault()
-      const list = shownFiles()
+      const list = visibleFiles
       const file = list[active]
       if (file) {
         if (view === 'trash') restoreFile(file)
@@ -836,8 +936,8 @@
       return
     }
 
-    const columns = getComputedStyle(grid).gridTemplateColumns.split(/\s+/).filter(Boolean).length || 1
-    const list = shownFiles()
+    const columns = fileColumns
+    const list = visibleFiles
     const up = key === 'w' || key === 'arrowup'
     const down = key === 's' || key === 'arrowdown'
     const left = key === 'a' || key === 'arrowleft'

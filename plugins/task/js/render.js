@@ -1,10 +1,10 @@
     // ========== UI Render ==========
     let _lastListSig = null; // null = 尚未渲染过 (首次必定重建, 空列表也要出空态)
+    const taskCards = new Map();
+    let selectedTaskCard = null;
 
-    // 列表签名: 决定是否需要重建 DOM (避免每秒重绘导致卡片入场动画重放)
-    const listSignature = (list) => list.map((t) =>
-      [t.id, t.name, TaskStore.statusOf(t), t.deadline || '', t.reminders.join(','), t.completed].join('~')
-    ).join('|');
+    const cardSignature = (task, status) =>
+      `${task.id}\u0001${task.name}\u0001${status}\u0001${task.deadline}\u0001${task.reminders.length}`;
 
     const updateUI = () => {
       if (currentView !== 'main') return;
@@ -15,20 +15,26 @@
 
     const renderTaskList = () => {
       const list = TaskStore.getSorted();
-      const sig = listSignature(list);
+      const now = Date.now();
+      const records = list.map(task => {
+        const status = TaskStore.statusOf(task, now);
+        return { task, status, signature: cardSignature(task, status) };
+      });
+      const sig = records.map(record => record.signature).join('\n');
       if (sig !== _lastListSig) {
         _lastListSig = sig;
-        rebuildTaskListDOM(list);
+        reconcileTaskList(records);
       } else {
         updateTaskListSelection(list);
       }
     };
 
-    const rebuildTaskListDOM = (list) => {
+    const reconcileTaskList = (records) => {
       const scrollTop = taskList.scrollTop; // 搬移 DOM 前捕获滚动位置 (决策34 同理)
-      taskList.innerHTML = '';
 
-      if (list.length === 0) {
+      if (records.length === 0) {
+        taskCards.clear();
+        selectedTaskCard = null;
         const empty = document.createElement('div');
         empty.className = 'task-empty';
         empty.innerHTML = `
@@ -36,60 +42,100 @@
           <div class="empty-text">${escapeHtml(TaskI18n.t('empty.title'))}</div>
           <div class="empty-hint">${escapeHtml(TaskI18n.t('empty.hint'))}</div>
         `;
-        taskList.appendChild(empty);
+        taskList.replaceChildren(empty);
         return;
       }
 
-      list.forEach((task, idx) => {
-        const status = TaskStore.statusOf(task);
-        const card = document.createElement('div');
-        card.className = `task-card status-${status}`;
-        if (selectedRow === 0 && selectedCol === idx) card.classList.add('selected');
-        card.dataset.taskId = task.id;
-
-        const metaParts = [];
-        if (task.deadline != null) metaParts.push(TaskI18n.t('card.due', { time: TaskStore.formatShort(task.deadline) }));
-        if (task.reminders.length) metaParts.push(TaskI18n.t('card.reminders', { n: task.reminders.length }));
-
-        card.innerHTML = `
-          <div class="task-info">
-            <div class="task-name">${escapeHtml(task.name)}</div>
-            ${metaParts.length ? `<div class="task-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
-          </div>
-          <span class="task-status status-${status}" title="${escapeHtml(TaskI18n.t('card.toggle'))}">${escapeHtml(TaskI18n.t('status.' + status))}</span>
-          <button class="task-edit-btn" title="${escapeHtml(TaskI18n.t('card.edit'))}">✎</button>
-        `;
-
-        card.addEventListener('click', () => {
-          selectedRow = 0;
-          selectedCol = idx;
-          updateUI();
+      if (taskCards.size === 0) {
+        taskList.innerHTML = records.map(({ task, status }) =>
+          `<div class="task-card status-${status}" data-task-id="${escapeHtml(task.id)}" data-index="0">` +
+          `${taskCardInner(task, status)}</div>`
+        ).join('');
+        records.forEach(({ task, signature }, index) => {
+          const card = taskList.children[index];
+          card.dataset.index = index;
+          taskCards.set(task, { card, signature, index });
         });
-        card.querySelector('.task-status').addEventListener('click', (e) => {
-          e.stopPropagation();
-          selectedRow = 0;
-          selectedCol = idx;
-          toggleCompleteFlow(task.id);
-        });
-        card.querySelector('.task-edit-btn').addEventListener('click', (e) => {
-          e.stopPropagation();
-          selectedRow = 0;
-          selectedCol = idx;
-          openEditForm(task);
-        });
+        selectedTaskCard = null;
+        updateTaskListSelection();
+        taskList.scrollTop = scrollTop;
+        return;
+      }
 
-        taskList.appendChild(card);
+      taskList.querySelector('.task-empty')?.remove();
+      const currentSignatures = new Map(records.map(({ task, signature }) => [task, signature]));
+      for (const [task, record] of taskCards) {
+        if (currentSignatures.get(task) === record.signature) continue;
+        record.card.remove();
+        taskCards.delete(task);
+      }
+
+      let next = taskList.firstElementChild;
+      records.forEach(({ task, status, signature }, index) => {
+        let record = taskCards.get(task);
+        if (!record) {
+          record = createTaskCard(task, status, signature);
+          taskCards.set(task, record);
+        }
+        record.index = index;
+        record.card.dataset.index = index;
+        if (record.card !== next) taskList.insertBefore(record.card, next);
+        next = record.card.nextElementSibling;
       });
 
+      updateTaskListSelection();
       taskList.scrollTop = scrollTop;
     };
 
-    const updateTaskListSelection = (list) => {
-      const cards = taskList.querySelectorAll('.task-card');
-      cards.forEach((card, idx) => {
-        card.classList.toggle('selected', selectedRow === 0 && selectedCol === idx);
-      });
+    const taskCardInner = (task, status) => {
+      const metaParts = [];
+      if (task.deadline != null) metaParts.push(TaskI18n.t('card.due', { time: TaskStore.formatShort(task.deadline) }));
+      if (task.reminders.length) metaParts.push(TaskI18n.t('card.reminders', { n: task.reminders.length }));
+      return `
+        <div class="task-info">
+          <div class="task-name">${escapeHtml(task.name)}</div>
+          ${metaParts.length ? `<div class="task-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+        </div>
+        <span class="task-status status-${status}" title="${escapeHtml(TaskI18n.t('card.toggle'))}">${escapeHtml(TaskI18n.t('status.' + status))}</span>
+        <button class="task-edit-btn" title="${escapeHtml(TaskI18n.t('card.edit'))}">✎</button>
+      `;
     };
+
+    const createTaskCard = (task, status, signature) => {
+      const card = document.createElement('div');
+      const record = { card, signature, index: 0 };
+      card.className = `task-card status-${status}`;
+      card.dataset.taskId = task.id;
+      card.innerHTML = taskCardInner(task, status);
+      return record;
+    };
+
+    const updateTaskListSelection = () => {
+      const nextSelected = selectedRow === 0 ? (taskList.children[selectedCol] || null) : null;
+      if (nextSelected !== selectedTaskCard) {
+        selectedTaskCard?.classList.remove('selected');
+        nextSelected?.classList.add('selected');
+        selectedTaskCard = nextSelected;
+      }
+    };
+
+    taskList.addEventListener('click', (e) => {
+      const card = e.target.closest('.task-card');
+      if (!card || !taskList.contains(card)) return;
+      const task = TaskStore.getById(card.dataset.taskId);
+      if (!task) return;
+      selectedRow = 0;
+      selectedCol = Number(card.dataset.index);
+      if (e.target.closest('.task-status')) {
+        e.stopPropagation();
+        toggleCompleteFlow(task.id);
+      } else if (e.target.closest('.task-edit-btn')) {
+        e.stopPropagation();
+        openEditForm(task);
+      } else {
+        updateUI();
+      }
+    });
 
     // ========== 底部按钮群 ==========
     const getFooterButtons = () => ([

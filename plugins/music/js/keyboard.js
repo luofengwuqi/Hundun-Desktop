@@ -123,7 +123,7 @@
       libSelectedIdx = getVisibleTracks().length ? 0 : -1;
       groupIdx = currentGroupIdx();
       footerIdx = 0;
-      renderSongs();
+      renderLibrary();
       scrollToSelectedSong();
       renderKeyboardFocus();
     };
@@ -178,7 +178,7 @@
             libZone = 'songs';
             libSelectedIdx = getVisibleTracks().length ? 0 : -1;
             playSound('click');
-            renderSongs();
+            renderSongSelection();
             scrollToSelectedSong();
             renderKeyboardFocus();
           }
@@ -284,7 +284,7 @@
               libSelectedIdx += 1;
             }
             playSound('click');
-            renderSongs();
+            renderSongSelection();
             scrollToSelectedSong();
             renderKeyboardFocus();
             return;
@@ -342,7 +342,7 @@
             libZone = 'songs';
             libSelectedIdx = list.length ? 0 : -1;
             playSound('click');
-            renderSongs();
+            renderSongSelection();
             scrollToSelectedSong();
             renderKeyboardFocus();
             return;
@@ -381,7 +381,7 @@
             libZone = 'songs';
             if (libSelectedIdx < 0) libSelectedIdx = list.length ? 0 : -1;
             playSound('click');
-            renderSongs();
+            renderSongSelection();
             scrollToSelectedSong();
             renderKeyboardFocus();
             return;

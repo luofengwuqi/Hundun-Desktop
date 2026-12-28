@@ -21,7 +21,7 @@
       const api = fsApi();
       if (!api || !api.readDir) return [];
       try {
-        const entries = await api.readDir('');
+        const entries = await api.readDir('', { metadata: false });
         return entries
           .filter(e => !e.isDirectory && isAudioFile(e.name))
           .map(e => e.name)
@@ -77,6 +77,7 @@
       const removed = libraryFiles.filter(f => !next.has(f));
 
       libraryFiles = files;
+      libraryFileSet = next;
 
       let groupsDirty = false;
       if (removed.length) {

@@ -200,11 +200,12 @@ window.hundun = {
     /**
      * 列出目录中的文件和子目录
      * @param {string} dirPath - 相对于 base 的路径，或空字符串表示根目录
+     * @param {{metadata?: boolean}} options - false 时只列名称和类型
      * @returns {Promise<Array>} [{name, isDirectory, mtime, size}]
      */
-    readDir: async (dirPath = '') => {
+    readDir: async (dirPath = '', options) => {
       const pluginId = window.__PLUGIN_ID__
-      return await ipcRenderer.invoke('fasttxt:readDir', pluginId, dirPath)
+      return await ipcRenderer.invoke('fasttxt:readDir', pluginId, dirPath, options)
     },
 
     /**
@@ -364,7 +365,7 @@ window.hundun = {
      * 导入文件 (移动语义: 复制原始字节到插件数据目录后删除源文件)
      * @param {string} srcPath - 源文件绝对路径
      * @param {string} [targetDir] - 相对插件数据目录的子目录 (FastTXT 文件夹视图), 缺省为根
-     * @returns {Promise<{ok: boolean, name?: string, relPath?: string, error?: string}>}
+     * @returns {Promise<{ok: boolean, name?: string, relPath?: string, sourceRetained?: boolean, error?: string}>}
      */
     importFile: async (srcPath, targetDir = '') => {
       return await ipcRenderer.invoke('files:importFile', srcPath, targetDir)

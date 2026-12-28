@@ -115,10 +115,12 @@ app.whenReady().then(async () => {
 
     // ---------- 4. 状态徽章点击切换完成 ----------
     console.log('== 4. status badge toggle ==');
-    await js(`document.querySelector('.task-card .task-status').click(); true`);
+    await js(`window.unaffectedCard = document.querySelectorAll('.task-card')[1];
+      document.querySelector('.task-card .task-status').click(); true`);
     await waitFor(`TaskStore.getSorted()[TaskStore.getSorted().length - 1].name === 'A-soon'`);
     let names4 = await cardNames();
     check('点击徽章 → 已完成并排到最后', names4[names4.length - 1] === 'A-soon', JSON.stringify(names4));
+    check('下方未变卡片保持原节点', await js(`document.querySelector('.task-card') === window.unaffectedCard`));
     check('徽章文本变为已完成', (await statusTexts())[4] === completedText, JSON.stringify(await statusTexts()));
     check('已完成卡片线弱化样式', await js(`document.querySelectorAll('.task-card.status-completed').length`) === 1);
     await js(`document.querySelectorAll('.task-card .task-status')[4].click(); true`);

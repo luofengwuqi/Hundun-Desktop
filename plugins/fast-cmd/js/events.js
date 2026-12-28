@@ -24,6 +24,25 @@
     // File list drag
     fileList.addEventListener('dragover', handleListDragOver);
     fileList.addEventListener('drop', handleListDrop);
+    fileList.addEventListener('click', (e) => {
+      const card = e.target.closest('.fcmd-file-card');
+      if (!card || !fileList.contains(card)) return;
+      const file = files.find(entry => entry.id === card.dataset.fileId);
+      if (!file) return;
+      if (e.target.closest('.file-rename-btn')) {
+        e.stopPropagation();
+        if (!isTrashMode) startRename(file);
+        return;
+      }
+      handleFileClick(file);
+    });
+    fileList.addEventListener('dragstart', (e) => {
+      const card = e.target.closest('.fcmd-file-card');
+      if (!card || !fileList.contains(card)) return;
+      const file = files.find(entry => entry.id === card.dataset.fileId);
+      if (file) handleFileDragStart(e, file);
+    });
+    fileList.addEventListener('dragend', () => handleFileDragEnd());
 
     // Trash zone
     trashZone.addEventListener('dragover', (e) => { e.preventDefault(); isTrashDragOver = true; trashZone.classList.add('drag-over'); });

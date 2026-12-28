@@ -94,9 +94,17 @@
         const api = storageApi();
         if (api) {
           try {
-            const p = api.set(STORAGE_KEY, JSON.parse(JSON.stringify(data)));
-            if (p && typeof p.catch === 'function') p.catch((e) => console.error('[Task] storage.set failed:', e));
-          } catch (e) { console.error('[Task] storage.set failed:', e); }
+            const p = api.set(STORAGE_KEY, data);
+            if (p && typeof p.catch === 'function') {
+              p.catch((e) => {
+                console.error('[Task] storage.set failed:', e);
+                try { localStorage.setItem('task-data', JSON.stringify(data)); } catch (err) { /* ignore */ }
+              });
+            }
+            return;
+          } catch (e) {
+            console.error('[Task] storage.set failed:', e);
+          }
         }
         // localStorage 镜像: storage API 不可用 (旧宿主/降级) 时的兜底, 不作为主数据源
         try { localStorage.setItem('task-data', JSON.stringify(data)); } catch (e) { /* ignore */ }

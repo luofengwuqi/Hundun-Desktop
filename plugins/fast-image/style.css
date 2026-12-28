@@ -170,15 +170,14 @@ button:disabled { opacity: .55; cursor: default; }
 .notice { margin: 0; color: var(--muted); font-size: 11px; }
 
 .file-grid {
+  --file-columns: 3;
+  --file-row-height: 48px;
+  --file-gap: 10px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 2px 2px 8px;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-content: start;
-  gap: 10px;
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
 }
@@ -187,13 +186,21 @@ button:disabled { opacity: .55; cursor: default; }
 .file-grid::-webkit-scrollbar-track { background: transparent; }
 .file-grid::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 
+.file-grid-items {
+  position: relative;
+  --file-column-step: calc((100% + var(--file-gap)) / var(--file-columns));
+}
+
 .file-card {
   min-width: 0;
-  position: relative;
+  position: absolute;
+  top: calc(var(--row) * (var(--file-row-height) + var(--file-gap)));
+  left: calc(var(--column) * var(--file-column-step));
+  width: calc(var(--file-column-step) - var(--file-gap));
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 48px;
+  height: var(--file-row-height);
   padding: 8px 30px 8px 10px;
   text-align: left;
   background: var(--card);
@@ -279,7 +286,6 @@ button:disabled { opacity: .55; cursor: default; }
 body.light-mode .file-rename-input { background: var(--card); }
 
 .empty-state {
-  grid-column: 1 / -1;
   min-height: 200px;
   display: flex;
   flex-direction: column;
@@ -795,7 +801,7 @@ body.light-mode .footer-btn.refresh-btn .btn-icon { color: var(--text-primary); 
 .toast.editor-toast { top: auto; right: 14px; bottom: 14px; }
 
 @media (max-width: 560px) {
-  .file-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .file-grid { --file-columns: 2; }
   .theme span { display: none; }
   .document-bar { padding-inline: 7px; gap: 5px; }
   .editor-footer { gap: 5px; padding-inline: 8px; }

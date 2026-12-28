@@ -25,6 +25,7 @@
     const trackTitle = (fileName) => displayStem(fileName).replace(/\s+/g, ' ').trim();
 
     let libraryFiles = [];        // 曲目文件名数组 (磁盘事实)
+    let libraryFileSet = new Set();
     let groups = [];              // [{id, name, tracks:[fileName]}] — 'all' 虚拟分组不在此列
     let currentGroupId = 'all';   // 当前选中分组 ('all' | groupId)
     let searchQuery = '';
@@ -61,7 +62,7 @@
       let list = libraryFiles;
       if (currentGroupId !== 'all') {
         const g = groups.find(g => g.id === currentGroupId);
-        list = g ? g.tracks.filter(f => libraryFiles.includes(f)) : [];
+        list = g ? g.tracks.filter(f => libraryFileSet.has(f)) : [];
       }
       const q = searchQuery.trim().toLowerCase();
       if (!q) return list;

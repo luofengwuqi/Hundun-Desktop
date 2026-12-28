@@ -685,15 +685,11 @@ class PluginManager {
       // 如果已经在运行，返回现有窗口
       if (plugin.state === PluginState.RUNNING && this.windows.has(pluginId)) {
         const existingWindow = this.windows.get(pluginId)
-        // 互斥(会话内): 先藏本会话母程序, 再显示插件窗口 (避免瞬间双窗口同时可见)
-        this._hideMainForPlugin(targetSession)
-        // 窗口此前被最小化 → 先恢复 (show() 不会解除最小化, 否则会话将没有可见窗口)
-        if (existingWindow.isMinimized()) {
-          existingWindow.restore()
-        }
         // 切换回已停放的插件窗口时也主动下发母程序当前主题 (避免显示上一轮的旧主题)
         this._sendPluginTheme(existingWindow, theme)
         if (!deferShow) {
+          this._hideMainForPlugin(targetSession)
+          if (existingWindow.isMinimized()) existingWindow.restore()
           await this._resetPluginCrtState(existingWindow)
           existingWindow.show()
           // 重新应用置顶状态（show() 会重置 always-on-top）
@@ -988,6 +984,8 @@ class PluginManager {
   async launchPluginWithTransition(pluginId, options = {}, session = null) {
     console.log(`[PluginManager] launchPluginWithTransition called for: ${pluginId}`)
     const targetSession = session || this.primarySession
+    const startedAt = Date.now()
+    const handoffDelay = Math.min(500, Math.max(0, Number(options?.handoffDelay) || 0))
 
     const plugin = this.plugins.get(pluginId)
     if (!plugin) {
@@ -1016,12 +1014,18 @@ class PluginManager {
       this.windows.get(pluginId).isVisible() && !this.windows.get(pluginId).isMinimized())
     let pluginWindow
     try {
-      pluginWindow = await this.startPlugin(pluginId, { ...options, deferShow: !reuseWindow }, targetSession)
+      pluginWindow = await this.startPlugin(pluginId, { ...options, deferShow: !!handoffDelay || !reuseWindow }, targetSession)
     } catch (e) {
       console.error(`[PluginManager] Failed to start plugin ${pluginId}:`, e)
       return { success: false, error: e.message }
     }
     
+    const remaining = handoffDelay - (Date.now() - startedAt)
+    if (remaining > 0) await this._sleep(remaining)
+    if (pluginWindow.isDestroyed() || this.pluginOwner.get(pluginId) !== targetSession) {
+      return { success: false, error: `插件 "${pluginId}" 的窗口已关闭` }
+    }
+
     // 获取本会话母程序位置，对齐插件窗口
     let targetBounds = null
     if (targetSession && targetSession.main && !targetSession.main.isDestroyed()) {
@@ -1062,6 +1066,7 @@ class PluginManager {
     if (!pluginWindow.isDestroyed() && this.pluginPinStates.get(pluginId)) {
       try { pluginWindow.setAlwaysOnTop(true, 'screen-saver') } catch (_) {}
     }
+    if (pluginWindow.isDestroyed()) return { success: false, error: `插件 "${pluginId}" 的窗口已关闭` }
     pluginWindow.focus()
     
     if (targetSession) targetSession.activePluginId = pluginId
@@ -1275,6 +1280,7 @@ class PluginManager {
           ])
           squash.finally(() => {
             if (win.isDestroyed()) { resolve(); return }
+            if (win.isMinimized()) win.restore()
             win.show()
             // Wayland 下对隐藏窗口 setBounds 会被 clamp 到 minWidth/minHeight 且不可逆,
             // 定位/定尺寸必须放在 show 之后 (X11/Windows 下同样生效)。
@@ -1406,10 +1412,9 @@ class PluginManager {
     const show = options.show !== false
     
     if (plugin && plugin.state === PluginState.SUSPENDED && pluginWindow && !pluginWindow.isDestroyed()) {
-      // 互斥(会话内): 先藏本会话母程序再显示插件
-      this._hideMainForPlugin(this.pluginOwner.get(pluginId))
       this.parkedPlugins.delete(pluginId) // 重新出场 (决策65)
       if (show) {
+        this._hideMainForPlugin(this.pluginOwner.get(pluginId))
         this._resetPluginCrtState(pluginWindow)
         pluginWindow.show()
         // 重新应用置顶状态（show() 会重置 always-on-top）

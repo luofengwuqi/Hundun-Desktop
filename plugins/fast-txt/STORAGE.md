@@ -157,7 +157,7 @@ theme-sync → vendor/markdown-it → md-preview → init`
 | 方法 | 说明 |
 |------|------|
 | `getBasePath()` | 返回数据根目录绝对路径 |
-| `readDir(dirPath)` | 列目录，返回 `[{name, isDirectory, mtime, size}]`；**主进程已过滤 `.` 开头的条目**；排序为目录优先 + 名称升序 |
+| `readDir(dirPath, options?)` | 列目录，默认返回 `[{name, isDirectory, mtime, size}]`；传 `{ metadata: false }` 时跳过逐项 `stat`，只返回 `[{name, isDirectory}]`；**主进程已过滤 `.` 开头的条目**；排序为目录优先 + 名称升序 |
 | `readFile(path)` | 读文本，不存在返回 `null` |
 | `writeFile(path, content)` | 写文本，**原子写入**（先写 `.tmp` 再 `rename`），自动建父目录 |
 | `deleteFile(path)` | 删除文件或目录（目录递归 `rmSync`） |

@@ -236,9 +236,6 @@
       // 立即将内容写入 textarea（避免异步时序导致空内容覆盖磁盘数据）
       editorTextarea.value = editorContent;
       renderEditorStatus();
-      // 清空行号DOM和缓存的行高，强制重建以显示正确的书签状态
-      lineNumbers.innerHTML = '';
-      delete lineNumbers.dataset.lh;
       renderLineNumbers();
       
       // 跳转到第一个书签位置
@@ -257,7 +254,7 @@
           const lineHeight = editorFontSize * 1.8;
           const scrollTo = (firstBookmarkLine - 1) * lineHeight;
           editorTextarea.scrollTop = scrollTo;
-          lineNumbers.scrollTop = scrollTo;
+          renderLineNumbers();
         }
       }, 0);
     };
@@ -334,7 +331,7 @@
       const out = [];
       if (!api) return out;
       let entries = [];
-      try { entries = await api.readDir(rel); } catch (_) { return out; }
+      try { entries = await readFileEntries(api, rel); } catch (_) { return out; }
       for (const en of entries) {
         const subRel = `${rel}/${en.name}`;
         if (en.isDirectory) {
@@ -553,8 +550,6 @@
       editorTextarea.value = doc.content;
       editorContent = doc.content;
       renderEditorStatus();
-      lineNumbers.innerHTML = '';
-      delete lineNumbers.dataset.lh;
       renderLineNumbers();
       setTimeout(() => {
         if (typeof isMdBrowse === 'function' && isMdBrowse()) return;

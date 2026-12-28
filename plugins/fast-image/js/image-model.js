@@ -1,4 +1,8 @@
 (() => {
+  const { promisify } = require('node:util')
+  const deflate = promisify(require('node:zlib').deflate)
+  const rasterCacheLimit = 64 * 1024 * 1024
+  const rasterCachePages = 64
   const fontFamily = '"Noto Sans SC", "Microsoft YaHei", sans-serif'
   const strokeAngles = [0, 30, 45, 60, 75, 90]
   const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -854,6 +858,78 @@
     return new Uint8Array(await blob.arrayBuffer())
   }
 
+  async function encodePdfRaster(context, { width, height }) {
+    const { data } = context.getImageData(0, 0, width, height)
+    const pixels = width * height
+    const rgb = new Uint8Array(3 * pixels)
+    let alpha
+    for (let index = 0, source = 0, target = 0; index < pixels; index++) {
+      rgb[target++] = data[source++]
+      rgb[target++] = data[source++]
+      rgb[target++] = data[source++]
+      const opacity = data[source++]
+      if (opacity !== 255 && !alpha) {
+        alpha = new Uint8Array(pixels)
+        alpha.fill(255, 0, index)
+      }
+      if (alpha) alpha[index] = opacity
+    }
+    const [color, mask] = await Promise.all([deflate(rgb), alpha && deflate(alpha)])
+    return { color, mask }
+  }
+
+  function appendPdfRaster(target, { width, height }, raster, options, pdfLib) {
+    const { PDFName, drawImage, degrees } = pdfLib
+    const context = target.doc.context
+    const properties = {
+      Type: 'XObject', Subtype: 'Image', Filter: 'FlateDecode',
+      Width: width, Height: height, BitsPerComponent: 8
+    }
+    const mask = raster.mask && context.register(context.stream(raster.mask, {
+      ...properties, ColorSpace: 'DeviceGray', Decode: [0, 1]
+    }))
+    const image = context.register(context.stream(raster.color, {
+      ...properties, ColorSpace: 'DeviceRGB', SMask: mask
+    }))
+    target.node.delete(PDFName.of('Contents'))
+    target.node.delete(PDFName.of('Annots'))
+    target.node.normalized = false
+    const key = target.node.newXObject('Image', image)
+    target.pushOperators(...drawImage(key, { ...options, xSkew: degrees(0), ySkew: degrees(0) }))
+  }
+
+  function saveGroups(pages, actions) {
+    const byPage = new Map()
+    for (const [position, action] of actions.entries()) {
+      const indices = actionPages(action).filter(index => pages[index])
+      const entry = { position, action, indices }
+      for (const index of indices) {
+        if (!byPage.has(index)) byPage.set(index, [])
+        byPage.get(index).push(entry)
+      }
+    }
+    const groups = []
+    const visited = new Set()
+    for (const index of byPage.keys()) {
+      if (visited.has(index)) continue
+      const indices = new Set([index])
+      const entries = new Set()
+      for (const page of indices) {
+        visited.add(page)
+        for (const entry of byPage.get(page)) {
+          entries.add(entry)
+          for (const linked of entry.indices) indices.add(linked)
+        }
+      }
+      groups.push({
+        indices,
+        actions: [...entries].sort((first, second) => first.position - second.position)
+          .map(entry => entry.action)
+      })
+    }
+    return groups
+  }
+
   function collectAssetIds(actions) {
     const ids = new Set()
     const visit = value => {
@@ -878,6 +954,8 @@
       this.assetImages = new Map()
       this.assetPromises = new Map()
       this.pages = []
+      this.pdfRasters = new Map()
+      this.pdfRasterBytes = 0
     }
 
     async ensureAsset(id) {
@@ -946,12 +1024,27 @@
       this.assets = await getAssets()
       const pdfjs = await import(this.assets.engine)
       pdfjs.GlobalWorkerOptions.workerSrc = this.assets.worker
+      const supportsBitmapCloning = (() => {
+        try {
+          const bitmap = new OffscreenCanvas(1, 1).transferToImageBitmap()
+          try {
+            const copy = structuredClone({ bitmap })
+            copy.bitmap.close()
+            return true
+          } finally {
+            bitmap.close()
+          }
+        } catch {
+          return false
+        }
+      })()
       this.loadingTask = pdfjs.getDocument({
         data: new Uint8Array(this.file.bytes),
         cMapUrl: this.assets.cmaps,
         iccUrl: this.assets.iccs,
         standardFontDataUrl: this.assets.fonts,
         wasmUrl: this.assets.wasm,
+        isOffscreenCanvasSupported: supportsBitmapCloning,
         isEvalSupported: false
       })
       const pdf = await this.loadingTask.promise
@@ -1027,50 +1120,77 @@
       return models.get(index)
     }
 
-    async encode(history) {
-      if (!history.cursor) return new Uint8Array(this.file.bytes)
-      const actions = history.actions.slice(0, history.cursor)
-      const layout = pageLayout(this.pages, history)
-      if (this.file.format !== 'pdf') {
-        const page = layout[0]
-        const surface = canvas(page.width, page.height)
-        drawPage(surface.getContext('2d'), await this.model(0, history), page)
-        return await encodeCanvas(surface, `image/${this.file.format}`)
-      }
+    cachedRaster(index, actions) {
+      const cached = this.pdfRasters.get(index)
+      if (!cached || cached.actions.length !== actions.length ||
+          !cached.actions.every((action, offset) => action === actions[offset])) return undefined
+      this.pdfRasters.delete(index)
+      this.pdfRasters.set(index, cached)
+      return cached.raster
+    }
 
-      const { PDFDocument, PDFName, PDFString, degrees } = require(this.assets.pdfLib)
-      const pdf = await PDFDocument.load(new Uint8Array(this.file.bytes), { updateMetadata: false })
-      const touched = new Set()
-      for (const action of actions) {
-        for (const index of actionPages(action)) {
-          if (layout[index] && !layout[index].deleted) touched.add(index)
+    cacheRaster(index, actions, raster) {
+      const bytes = raster ? raster.color.byteLength + (raster.mask?.byteLength || 0) : 0
+      const previous = this.pdfRasters.get(index)
+      if (previous) {
+        this.pdfRasters.delete(index)
+        this.pdfRasterBytes -= previous.bytes
+      }
+      if (bytes > rasterCacheLimit) return
+      while (this.pdfRasterBytes + bytes > rasterCacheLimit || this.pdfRasters.size >= rasterCachePages) {
+        const oldest = this.pdfRasters.keys().next().value
+        this.pdfRasterBytes -= this.pdfRasters.get(oldest).bytes
+        this.pdfRasters.delete(oldest)
+      }
+      this.pdfRasters.set(index, { actions, raster, bytes })
+      this.pdfRasterBytes += bytes
+    }
+
+    async encodePdfGroup(pdf, pdfLib, layout, group) {
+      const outputs = new Map()
+      const missing = []
+      for (const index of group.indices) {
+        if (layout[index].deleted) continue
+        const cached = this.cachedRaster(index, group.actions)
+        if (cached === undefined) missing.push(index)
+        else outputs.set(index, cached)
+      }
+      if (missing.length) {
+        const assetIds = collectAssetIds(group.actions)
+        await Promise.all([...assetIds].map(id => this.ensureAsset(id)))
+        const complete = [...assetIds].every(id => this.assetImages.has(id))
+        const requiredBases = new Set([...this.basePages(group.actions), ...missing])
+        const models = replayHistory(this.pages, group.actions, this.file.format,
+          await this.basesFor(requiredBases, false), this.assetImages)
+        for (const index of missing) {
+          const model = models.get(index)
+          let raster = null
+          if (model.flattened || model.annotations.length) {
+            const output = layout[index]
+            const surface = canvas(output.width, output.height)
+            const context = surface.getContext('2d')
+            try {
+              drawPage(context, model, output)
+              raster = await encodePdfRaster(context, output)
+            } finally {
+              surface.width = 0
+            }
+          }
+          if (complete) this.cacheRaster(index, group.actions, raster)
+          outputs.set(index, raster)
         }
       }
-      const baseIndices = [...new Set([...this.basePages(actions), ...touched])]
-        .filter(index => layout[index] && !layout[index].deleted)
-      const images = await this.loadImages(actions)
-      const models = replayHistory(
-        this.pages, actions, this.file.format, await this.basesFor(baseIndices, false), images)
-      for (const index of touched) {
-        const model = models.get(index)
-        if (!model) continue
-        if (!model.flattened && !model.annotations.length) continue
+      for (const [index, raster] of outputs) {
+        if (!raster) continue
         const page = this.pages[index]
-        const outputPage = layout[index]
-        const surface = canvas(outputPage.width, outputPage.height)
-        const context = surface.getContext('2d')
+        const output = layout[index]
         const target = pdf.getPage(index)
-        drawPage(context, model, outputPage)
-        target.node.delete(PDFName.of('Contents'))
-        target.node.delete(PDFName.of('Annots'))
-        target.node.normalized = false
-        const pdfImage = await pdf.embedPng(await encodeCanvas(surface))
         const viewport = page.viewport
-        const viewportHeight = viewport.height * outputPage.height / page.height
+        const viewportHeight = viewport.height * output.height / page.height
         const [left, bottom] = viewport.convertToPdfPoint(0, viewportHeight)
         const [rightX, rightY] = viewport.convertToPdfPoint(viewport.width, viewportHeight)
         const [topX, topY] = viewport.convertToPdfPoint(0, 0)
-        if (outputPage.height !== page.height) {
+        if (output.height !== page.height) {
           const edges = [
             [left, bottom], [rightX, rightY], [topX, topY],
             viewport.convertToPdfPoint(viewport.width, 0)
@@ -1083,15 +1203,34 @@
           const height = Math.max(...ys) - y
           target.setMediaBox(x, y, width, height)
           target.setCropBox(x, y, width, height)
-          for (const key of ['BleedBox', 'TrimBox', 'ArtBox']) target.node.delete(PDFName.of(key))
+          for (const key of ['BleedBox', 'TrimBox', 'ArtBox']) target.node.delete(pdfLib.PDFName.of(key))
         }
-        target.drawImage(pdfImage, {
+        appendPdfRaster(target, output, raster, {
           x: left,
           y: bottom,
           width: Math.hypot(rightX - left, rightY - bottom),
           height: Math.hypot(topX - left, topY - bottom),
-          rotate: degrees(Math.atan2(rightY - bottom, rightX - left) * 180 / Math.PI)
-        })
+          rotate: pdfLib.degrees(Math.atan2(rightY - bottom, rightX - left) * 180 / Math.PI)
+        }, pdfLib)
+      }
+    }
+
+    async encode(history) {
+      if (!history.cursor) return new Uint8Array(this.file.bytes)
+      const actions = history.actions.slice(0, history.cursor)
+      const layout = pageLayout(this.pages, history)
+      if (this.file.format !== 'pdf') {
+        const page = layout[0]
+        const surface = canvas(page.width, page.height)
+        drawPage(surface.getContext('2d'), await this.model(0, history), page)
+        return await encodeCanvas(surface, `image/${this.file.format}`)
+      }
+
+      const pdfLib = require(this.assets.pdfLib)
+      const { PDFDocument, PDFName, PDFString } = pdfLib
+      const pdf = await PDFDocument.load(new Uint8Array(this.file.bytes), { updateMetadata: false })
+      for (const group of saveGroups(this.pages, actions)) {
+        await this.encodePdfGroup(pdf, pdfLib, layout, group)
       }
       for (let index = layout.length - 1; index >= 0; index--) {
         if (layout[index].deleted) pdf.removePage(index)
@@ -1108,6 +1247,8 @@
     }
 
     async dispose() {
+      this.pdfRasters.clear()
+      this.pdfRasterBytes = 0
       if (this.loadingTask) await this.loadingTask.destroy()
       for (const image of this.assetImages.values()) {
         if (typeof image?.close === 'function') image.close()

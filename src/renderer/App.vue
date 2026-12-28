@@ -198,21 +198,22 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, provide } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted, provide, defineAsyncComponent } from 'vue'
 import { useThemeStore } from './stores/theme'
 import { usePluginStore } from './stores/plugin'
 import { useI18nStore } from './stores/i18n'
 import { playSound } from './utils/audio'
 import Modal from './components/Modal.vue'
 import LoadingMask from './components/LoadingMask.vue'
-import Settings from './components/Settings.vue'
-import SyncView from './components/SyncView.vue'
-import HelpView from './components/HelpView.vue'
 import { HELP_PROVIDE_KEY } from './composables/useHelp.js'
 
 const themeStore = useThemeStore()
 const pluginStore = usePluginStore()
 const i18nStore = useI18nStore()
+const loadSettingsView = () => import('./components/Settings.vue')
+const Settings = defineAsyncComponent(loadSettingsView)
+const SyncView = defineAsyncComponent(() => import('./components/SyncView.vue'))
+const HelpView = defineAsyncComponent(() => import('./components/HelpView.vue'))
 
 // i18n
 const t = (key, params = {}) => i18nStore.t(key, params)
@@ -545,10 +546,8 @@ const launchApp = async (plugin) => {
   try {
     playSound('OK')
 
-    // 过渡 (决策80): 母程序先 CRT 关机 (界面收束成一条亮线), 再交给子程序 CRT 开机 ——
-    // 进入与退出用同一套视觉语言, 不再使用 Loading 蒙版
+    // 母程序关机期间准备隐藏的子窗口，收束结束后才交接画面。
     crtOff.value = true
-    await sleep(CRT_OFF_MS)
 
     // 通过主进程启动子程序 BrowserWindow
     // 主进程负责: 隐藏母窗口 → 子窗口以淡入 + CRT 开机方式出现
@@ -556,6 +555,7 @@ const launchApp = async (plugin) => {
       const { ipcRenderer } = require('electron')
       const result = await ipcRenderer.invoke('plugin-manager:launch', plugin.id, {
         pluginId: plugin.id,
+        handoffDelay: CRT_OFF_MS,
         theme: themeStore.isDarkMode ? 'dark' : 'light'
       })
       if (!result || !result.success) {
@@ -972,7 +972,6 @@ const continueToChild = async () => {
 
       // 过渡 (决策80): 母程序先 CRT 关机, 再交给子程序 CRT 开机
       crtOff.value = true
-      await sleep(CRT_OFF_MS)
 
       // 通过主进程启动插件 BrowserWindow
       try {
@@ -980,6 +979,7 @@ const continueToChild = async () => {
         const result = await ipcRenderer.invoke('plugin-manager:launch', plugin.id, {
           pluginId: plugin.id,
           pluginPath: plugin.pluginPath || `plugins/${plugin.id}`,
+          handoffDelay: CRT_OFF_MS,
           theme: themeStore.isDarkMode ? 'dark' : 'light'
         })
         if (!result || !result.success) {
@@ -1139,6 +1139,9 @@ const releaseSlot = (pluginId) => {
   console.log('[App] Releasing slot:', pluginId)
   slotPlugin.value = null
   syncShelfWithStore()
+  requestAnimationFrame(() => {
+    requestIdleCallback(() => loadSettingsView().catch(() => {}))
+  })
   if (selectedIndex.value < 0 && shelfPlugins.value.length > 0) selectedIndex.value = 0
   updateRowSelection()
 }

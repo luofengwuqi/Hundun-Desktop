@@ -13,7 +13,7 @@
     // 总渲染入口
     const renderAll = () => {
       updatePlayingUi();
-      renderLibrary();
+      if (drawer1Open) renderLibrary();
       renderQueue();
     };
 

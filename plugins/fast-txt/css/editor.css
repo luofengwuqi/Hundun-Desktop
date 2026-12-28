@@ -25,6 +25,12 @@
       display: none;
     }
 
+    .line-number-track {
+      position: relative;
+      overflow: hidden;
+      overflow-anchor: none;
+    }
+
     .line-num {
       font-family: 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
       font-size: 7px;
@@ -34,7 +40,8 @@
       line-height: 32.4px;
       height: 32.4px;
       cursor: pointer;
-      position: relative;
+      position: absolute;
+      inset-inline: 0;
       display: flex;
       align-items: center;
       justify-content: flex-end;

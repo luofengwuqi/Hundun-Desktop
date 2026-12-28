@@ -1,6 +1,11 @@
 (() => {
   const supportedExtensions = ['.pdf', '.jpg', '.jpeg', '.png']
   const importsApi = () => (window.hundun && window.hundun.imports) || null
+  const fs = require('node:fs/promises')
+  const path = require('node:path')
+  const { fileURLToPath } = require('node:url')
+  const uriTypes = ['text/uri-list', 'x-special/gnome-copied-files', 'text/x-moz-url']
+  const internalType = 'application/x-fastimage-file'
 
   const baseName = value => String(value || '').split(/[\\/]/).pop() || ''
 
@@ -21,22 +26,12 @@
     return typeof file.path === 'string' && file.path ? file.path : null
   }
 
-  const isDirPath = (target) => {
-    try { return require('node:fs').statSync(target).isDirectory() } catch (_) { return false }
-  }
-
-  const isFilePath = (target) => {
-    try { return require('node:fs').statSync(target).isFile() } catch (_) { return false }
-  }
-
   const uriToPath = (value) => {
     try {
       const text = String(value || '').trim()
       if (!text || text.startsWith('#')) return null
-      if (text.startsWith('file://')) {
-        try { return require('node:url').fileURLToPath(text) } catch (_) {}
-      }
-      return text.startsWith('/') || /^[A-Za-z]:[\\/]/.test(text) ? text : null
+      if (/^file:\/\//i.test(text)) return fileURLToPath(text)
+      return path.isAbsolute(text) ? text : null
     } catch (_) {
       return null
     }
@@ -44,10 +39,10 @@
 
   const pathsFromText = (transfer) => {
     const paths = []
-    for (const type of ['text/uri-list', 'text/x-moz-url', 'text/plain']) {
+    for (const type of [...uriTypes, 'text/plain']) {
       let value = ''
       try { value = transfer.getData(type) || '' } catch (_) { continue }
-      for (const line of String(value).split(/\r?\n/)) {
+      for (const line of String(value).split(/[\r\n]+/)) {
         const path = uriToPath(line)
         if (path) paths.push(path)
       }
@@ -56,13 +51,17 @@
   }
 
   const walkEntry = (entry, output, depth) => new Promise(resolve => {
-    if (!entry || depth > 4) { resolve(); return }
+    if (!entry || depth > 4 || output.size >= 2000 || entry.name?.startsWith('.')) { resolve(); return }
     if (entry.isFile) {
-      entry.file(file => { output.push(file); resolve() }, () => resolve())
+      entry.file(file => {
+        const target = filePathOf(file)
+        if (target && isSupportedPath(target)) output.add(path.resolve(target))
+        resolve()
+      }, () => resolve())
     } else if (entry.isDirectory) {
       const reader = entry.createReader()
       const readBatch = () => reader.readEntries(async batch => {
-        if (!batch || batch.length === 0) { resolve(); return }
+        if (!batch?.length || output.size >= 2000) { resolve(); return }
         for (const child of batch) await walkEntry(child, output, depth + 1)
         readBatch()
       }, () => resolve())
@@ -73,49 +72,49 @@
   })
 
   const snapshotDrop = (transfer) => {
-    const paths = []
-    const dirs = []
+    const paths = new Set(pathsFromText(transfer))
     const entries = []
-    const seen = new Set()
-    const add = (target) => {
-      if (!target || seen.has(target)) return
-      seen.add(target)
-      if (isDirPath(target)) dirs.push(target)
-      else if (isFilePath(target)) paths.push(target)
+    for (const file of transfer.files || []) {
+      const target = filePathOf(file)
+      if (target) paths.add(target)
     }
-    for (const file of transfer.files || []) add(filePathOf(file))
-    for (const target of pathsFromText(transfer)) add(target)
-    if (transfer.items && transfer.items.length) {
-      for (const item of transfer.items) {
-        if (item.kind !== 'file') continue
-        const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null
-        if (entry && entry.isDirectory) entries.push(entry)
+    for (const item of transfer.items || []) {
+      if (item.kind !== 'file') continue
+      const target = filePathOf(item.getAsFile?.())
+      if (target) {
+        paths.add(target)
+      } else {
+        const entry = item.webkitGetAsEntry?.()
+        if (entry) entries.push(entry)
       }
     }
-    return { paths, dirs, entries }
+    return { paths, entries }
   }
 
-  const expandDirs = async (dirs, entries) => {
+  const expandPaths = async ({ paths, entries }) => {
     const api = importsApi()
-    const output = []
-    for (const dir of dirs || []) {
-      if (!api) break
-      const found = await api.scanFolder(dir)
-      if (Array.isArray(found) && found.length) output.push(...found)
-    }
-    for (const entry of entries || []) {
-      const found = []
-      await walkEntry(entry, found, 0)
-      for (const file of found) {
-        const target = filePathOf(file)
-        if (target) output.push(target)
+    const output = new Set()
+    for (const target of paths) {
+      const normalized = path.resolve(target)
+      const stat = await fs.stat(normalized).catch(() => null)
+      if (stat?.isDirectory()) {
+        try {
+          const found = await api?.scanFolder(normalized)
+          if (Array.isArray(found)) for (const file of found) output.add(file)
+        } catch (error) {
+          console.warn('[FastImage] folder scan failed:', error)
+        }
+      } else if (!stat || stat.isFile()) {
+        output.add(normalized)
       }
     }
+    for (const entry of entries) await walkEntry(entry, output, 0)
     return output
   }
 
-  function setup({ isEnabled, onPaths, onNone }) {
+  function setup({ isEnabled, onPaths, onNone, onBusy }) {
     let dragDepth = 0
+    let processingDrop = false
     const hint = document.getElementById('importDropHint')
     const showHint = (visible) => {
       if (hint) hint.hidden = !visible
@@ -123,25 +122,29 @@
     const hasFiles = (event) => {
       const transfer = event.dataTransfer
       if (!transfer) return false
-      const types = Array.from(transfer.types || [])
-      return types.some(type => type === 'Files' || /uri-list|x-moz-url/i.test(type)) ||
-        Boolean(transfer.files && transfer.files.length > 0)
+      const types = Array.from(transfer.types || [], type => type.toLowerCase())
+      return !types.includes(internalType) && (types.includes('files') ||
+        types.some(type => uriTypes.includes(type)) ||
+        Boolean(transfer.files?.length) || Array.from(transfer.items || []).some(item => item.kind === 'file'))
     }
 
     const onDragEnter = (event) => {
       event.preventDefault()
-      if (!hasFiles(event) || !isEnabled()) return
+      if (!hasFiles(event) || processingDrop || !isEnabled()) return
       dragDepth++
       showHint(true)
     }
     const onDragOver = (event) => {
       event.preventDefault()
       if (!hasFiles(event)) return
-      if (!isEnabled()) {
+      if (processingDrop || !isEnabled()) {
         try { event.dataTransfer.dropEffect = 'none' } catch (_) {}
         return
       }
-      try { event.dataTransfer.dropEffect = 'copy' } catch (_) {}
+      try {
+        const transfer = event.dataTransfer
+        transfer.dropEffect = ['move', 'linkMove'].includes(transfer.effectAllowed) ? 'move' : 'copy'
+      } catch (_) {}
       dragDepth = Math.max(dragDepth, 1)
       showHint(true)
     }
@@ -156,37 +159,32 @@
     }
     const onDrop = async (event) => {
       if (!hasFiles(event)) return
-      event.preventDefault()
-      event.stopPropagation()
       dragDepth = 0
       showHint(false)
-      if (!isEnabled()) return
-      const transfer = event.dataTransfer
-      if (!transfer) return
-      const snapshot = snapshotDrop(transfer)
-      if (!snapshot.paths.length && !snapshot.dirs.length && !snapshot.entries.length) {
-        if (onNone) onNone()
+      event.preventDefault()
+      event.stopPropagation()
+      if (processingDrop || !isEnabled()) {
+        onBusy?.()
         return
       }
-      const fromDirs = await expandDirs(snapshot.dirs, snapshot.entries)
-      const candidates = [...snapshot.paths, ...fromDirs]
-      const accepted = []
-      const seen = new Set()
-      let skipped = 0
-      for (const path of candidates) {
-        if (!isSupportedPath(path)) {
-          skipped++
-          continue
+      processingDrop = true
+      try {
+        const candidates = await expandPaths(snapshotDrop(event.dataTransfer))
+        const accepted = []
+        let skipped = 0
+        for (const target of candidates) {
+          if (isSupportedPath(target)) accepted.push(target)
+          else skipped++
         }
-        if (seen.has(path)) continue
-        seen.add(path)
-        accepted.push(path)
+        if (!isEnabled()) {
+          onBusy?.()
+          return
+        }
+        if (accepted.length) await onPaths(accepted, skipped)
+        else onNone?.()
+      } finally {
+        processingDrop = false
       }
-      if (!accepted.length) {
-        if (onNone) onNone()
-        return
-      }
-      await onPaths(accepted, skipped)
     }
 
     document.addEventListener('dragenter', onDragEnter, true)

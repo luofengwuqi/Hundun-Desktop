@@ -1,5 +1,6 @@
     // ========== File System Helpers ==========
     const fsAPI = () => window.hundun && window.hundun.fs ? window.hundun.fs : null;
+    const readFileEntries = (api, directory = '') => api.readDir(directory, { metadata: false });
 
     const getFileInfoFromName = (name) => {
       const ext = name.substring(name.lastIndexOf('.')).toLowerCase();
@@ -66,7 +67,7 @@
       if (!api) return;
 
       // 检查是否已有文件 (隐藏文件如 .order.json 不算)
-      const existing = await api.readDir('');
+      const existing = await readFileEntries(api);
       const hasRealContent = existing.some(e => !e.name.startsWith('.'));
       if (!hasRealContent) {
         // 创建默认文件
@@ -87,9 +88,13 @@
       if (!api) { files = []; return; }
 
       // 读取排序信息
-      let orderMap = {};
+      const [orderJson, activeEntries, trashEntries] = await Promise.all([
+        api.readFile(ORDER_FILE).catch(() => null),
+        readFileEntries(api),
+        readFileEntries(api, TRASH_DIR)
+      ]);
+      const orderMap = Object.create(null);
       try {
-        const orderJson = await api.readFile(ORDER_FILE);
         if (orderJson) {
           const parsed = JSON.parse(orderJson);
           if (parsed && Array.isArray(parsed.ids)) {
@@ -98,10 +103,16 @@
         }
       } catch (_) {}
 
-      // 读取正常目录
-      const activeEntries = await api.readDir('');
-      // 读取回收站
-      const trashEntries = await api.readDir(TRASH_DIR);
+      const directories = activeEntries.filter(entry => entry.isDirectory && !entry.name.startsWith('.'));
+      const entriesByDirectory = new Map();
+      const batchSize = 8;
+      for (let offset = 0; offset < directories.length; offset += batchSize) {
+        await Promise.all(directories.slice(offset, offset + batchSize).map(async ({ name }) => {
+          const entries = await readFileEntries(api, name).catch(() => []);
+          entriesByDirectory.set(name, entries);
+        }));
+      }
+      if (currentView === 'editor') return;
 
       const newFiles = [];
       let maxOrder = 0;
@@ -125,25 +136,21 @@
             isFolder: true,
             parentPath: ''  // 文件夹在根目录
           });
-          // 读取文件夹内部的文件
-          try {
-            const subEntries = await api.readDir(id);
-            for (const sub of subEntries) {
-              if (sub.name.startsWith('.')) continue;
-              const subId = `${id}/${sub.name}`;
-              const subOrder = orderMap[subId] !== undefined ? orderMap[subId] : maxOrder++;
-              if (subOrder >= maxOrder) maxOrder = subOrder + 1;
-              newFiles.push({
-                id: subId,
-                name: sub.name,
-                content: null,
-                deleted: false,
-                order: subOrder,
-                isFolder: sub.isDirectory,
-                parentPath: id
-              });
-            }
-          } catch (_) {}
+          for (const sub of entriesByDirectory.get(id) || []) {
+            if (sub.name.startsWith('.')) continue;
+            const subId = `${id}/${sub.name}`;
+            const subOrder = orderMap[subId] !== undefined ? orderMap[subId] : maxOrder++;
+            if (subOrder >= maxOrder) maxOrder = subOrder + 1;
+            newFiles.push({
+              id: subId,
+              name: sub.name,
+              content: null,
+              deleted: false,
+              order: subOrder,
+              isFolder: sub.isDirectory,
+              parentPath: id
+            });
+          }
         } else {
           // 根目录文件
           newFiles.push({

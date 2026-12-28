@@ -30,6 +30,10 @@
       clampSelection();
     };
 
+    let renderedFileIds = null;
+    let selectedFileCard = null;
+    let draggingFileCard = null;
+
     const renderFileList = () => {
       const list = getDisplayFiles();
 
@@ -42,11 +46,10 @@
       // 仅当现有卡片集合与目标列表【数量+顺序+id】完全一致时增量更新选中态；
       // 否则(切垃圾桶/文件夹、搜索、排序、删除恢复等导致内容变化)完整重建 DOM，
       // 避免卡片残留上一视图的 DELETED 徽标/图标/删除样式(表现为"正常文件显示为已删除")
-      const cards = fileList.querySelectorAll('.ftxt-file-card');
-      let sameSet = cards.length === list.length;
+      let sameSet = renderedFileIds !== null && renderedFileIds.length === list.length;
       if (sameSet) {
         for (let i = 0; i < list.length; i++) {
-          if (cards[i].dataset.fileId !== list[i].id) {
+          if (renderedFileIds[i] !== list[i].id) {
             sameSet = false;
             break;
           }
@@ -61,7 +64,9 @@
     };
 
     const rebuildFileListDOM = (list) => {
-      fileList.innerHTML = '';
+      selectedFileCard = null;
+      draggingFileCard = null;
+      renderedFileIds = list.map(file => file.id);
 
       if (list.length === 0) {
         const emptyDiv = document.createElement('div');
@@ -77,85 +82,47 @@
           <div class="empty-text">${emptyText}</div>
           <div class="empty-hint">${emptyHint}</div>
         `;
-        fileList.appendChild(emptyDiv);
+        fileList.replaceChildren(emptyDiv);
         return;
       }
 
-      list.forEach((file, idx) => {
-        const card = document.createElement('div');
-        card.className = 'ftxt-file-card';
-        if (selectedRow === 0 && selectedCol === idx && !isSearchFocused) card.classList.add('selected');
-        if (dragFileId === file.id) card.classList.add('dragging');
-        if (file.deleted) card.classList.add('is-deleted');
-        card.draggable = true;
-        card.dataset.fileId = file.id;
-
+      let html = '';
+      for (let idx = 0; idx < list.length; idx++) {
+        const file = list[idx];
         let icon = '📄';
         if (file.isFolder) icon = '📁';
         else if (file.name.endsWith('.md')) icon = '📝';
-        card.innerHTML = `
-          <div class="file-icon">${icon}</div>
-          <div class="file-info">
-            <div class="file-name">${escapeHtml(file.name)}</div>
-          </div>
-          ${file.deleted ? `<div class="file-deleted-badge">${FastTXTI18n.t('file.deleted')}</div>` : ''}
-          <button class="file-rename-btn" title="${FastTXTI18n.t('file.rename')}">✎</button>
-        `;
-
-        card.addEventListener('dragstart', (e) => handleFileDragStart(e, file));
-        card.addEventListener('dragend', handleFileDragEnd);
-        card.addEventListener('click', () => handleFileClick(file));
-        // 双击文件名 → 重命名
-        card.addEventListener('dblclick', (e) => {
-          e.preventDefault();
-          if (!isTrashMode && !file.isFolder) {
-            startRename(file);
-          }
-        });
-        // 重命名按钮
-        const renameBtn = card.querySelector('.file-rename-btn');
-        if (renameBtn) {
-          renameBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (!isTrashMode) startRename(file);
-          });
-        }
-
-        fileList.appendChild(card);
-      });
+        const classes = ['ftxt-file-card'];
+        if (selectedRow === 0 && selectedCol === idx && !isSearchFocused) classes.push('selected');
+        if (dragFileId === file.id) classes.push('dragging');
+        if (file.deleted) classes.push('is-deleted');
+        html += `<div class="${classes.join(' ')}" draggable="true" data-file-id="${escapeAttr(file.id)}">` +
+          `<div class="file-icon">${icon}</div>` +
+          `<div class="file-info"><div class="file-name">${escapeHtml(file.name)}</div></div>` +
+          (file.deleted ? `<div class="file-deleted-badge">${FastTXTI18n.t('file.deleted')}</div>` : '') +
+          `<button class="file-rename-btn" title="${escapeAttr(FastTXTI18n.t('file.rename'))}">✎</button>` +
+          '</div>';
+      }
+      fileList.innerHTML = html;
+      updateFileListSelection(list);
     };
 
     const updateFileListSelection = (list) => {
-      const cards = fileList.querySelectorAll('.ftxt-file-card');
-      cards.forEach((card, idx) => {
-        const file = list[idx];
-        if (!file) return;
+      const selectedIdx = selectedRow === 0 && !isSearchFocused ? selectedCol : -1;
+      const nextSelected = fileList.children[selectedIdx] || null;
+      if (nextSelected !== selectedFileCard) {
+        selectedFileCard?.classList.remove('selected');
+        nextSelected?.classList.add('selected');
+        selectedFileCard = nextSelected;
+      }
 
-        // 更新选中状态（只在状态变化时改 class，避免抖动）
-        const isSelected = selectedRow === 0 && selectedCol === idx && !isSearchFocused;
-        const wasSelected = card.classList.contains('selected');
-        if (isSelected !== wasSelected) {
-          card.classList.toggle('selected', isSelected);
-        }
-
-        const isDragging = dragFileId === file.id;
-        const wasDragging = card.classList.contains('dragging');
-        if (isDragging !== wasDragging) {
-          card.classList.toggle('dragging', isDragging);
-        }
-
-        const isDeleted = file.deleted;
-        const wasDeleted = card.classList.contains('is-deleted');
-        if (isDeleted !== wasDeleted) {
-          card.classList.toggle('is-deleted', isDeleted);
-        }
-
-        // 更新文件名（以防万一）—— 重命名中跳过
-        const nameEl = card.querySelector('.file-name');
-        if (nameEl && nameEl.textContent !== file.name && !(isRenaming && renamingFileId === file.id)) {
-          nameEl.textContent = file.name;
-        }
-      });
+      const dragIdx = dragFileId && renderedFileIds ? renderedFileIds.indexOf(dragFileId) : -1;
+      const nextDragging = dragIdx >= 0 ? (fileList.children[dragIdx] || null) : null;
+      if (nextDragging !== draggingFileCard) {
+        draggingFileCard?.classList.remove('dragging');
+        nextDragging?.classList.add('dragging');
+        draggingFileCard = nextDragging;
+      }
     };
 
     const renderFooter = () => {
@@ -240,94 +207,81 @@
       emptyTrashBtn.style.display = isTrashMode ? '' : 'none';
     };
 
-    const renderLineNumbers = () => {
-      const count = getLineCount();
-      const lineHeight = editorFontSize * 1.8;
-      const cur = lineNumbers.childElementCount;
-      const lastLH = parseFloat(lineNumbers.dataset.lh || '0');
+    const lineNumberTrack = document.createElement('div');
+    lineNumberTrack.className = 'line-number-track';
+    lineNumbers.appendChild(lineNumberTrack);
+    const lineNumberCards = new Map();
+    let lineNumberHeight = 0;
+    let lineNumberCount = 0;
+    let lineNumberFrame = 0;
 
-      // 行数与行高均未变化 → 零 DOM 操作 (打字路径的优化分支)
-      // 但书签状态可能变化，需要更新书签显示
-      if (cur === count && lastLH === lineHeight) {
-        // 更新书签显示
-        lineNumbers.querySelectorAll('.line-num').forEach((el, idx) => {
-          const lineNum = idx + 1;
-          const hasBookmark = bookmarks[lineNum];
-          const existingBookmark = el.querySelector('.bookmark-dot');
-          if (hasBookmark && !existingBookmark) {
-            el.classList.add('has-bookmark');
-            el.textContent = '';
-            const dot = document.createElement('div');
-            dot.className = 'bookmark-dot';
-            el.appendChild(dot);
-          } else if (!hasBookmark && existingBookmark) {
-            el.classList.remove('has-bookmark');
-            existingBookmark.remove();
-            el.textContent = lineNum;
-          }
-        });
-        return;
-      }
-
-      if (cur === count) {
-        // 仅行高变化 (Ctrl+滚轮缩放) → 全量更新行高样式
-        lineNumbers.dataset.lh = lineHeight;
-        lineNumbers.querySelectorAll('.line-num').forEach(el => {
-          el.style.lineHeight = lineHeight + 'px';
-          el.style.height = lineHeight + 'px';
-        });
-        return;
-      }
-
-      // 行数变化 → 增量增删尾部节点，避免全量重建
-      if (cur < count) {
-        const frag = document.createDocumentFragment();
-        for (let n = cur + 1; n <= count; n++) {
-          const div = document.createElement('div');
-          div.className = 'line-num';
-          div.style.lineHeight = lineHeight + 'px';
-          div.style.height = lineHeight + 'px';
-          
-          // 书签状态
-          if (bookmarks[n]) {
-            div.classList.add('has-bookmark');
-            const dot = document.createElement('div');
-            dot.className = 'bookmark-dot';
-            div.appendChild(dot);
-          } else {
-            div.textContent = n;
-          }
-          
-          // 点击事件
-          div.addEventListener('click', () => toggleBookmark(n, div));
-          frag.appendChild(div);
-        }
-        lineNumbers.appendChild(frag);
-      } else {
-        while (lineNumbers.childElementCount > count) {
-          lineNumbers.lastChild.remove();
-        }
-      }
-      lineNumbers.dataset.lh = lineHeight;
-    };
-
-    const toggleBookmark = async (lineNum, lineEl) => {
-      if (bookmarks[lineNum]) {
-        // 移除书签
-        delete bookmarks[lineNum];
-        lineEl.classList.remove('has-bookmark');
-        const dot = lineEl.querySelector('.bookmark-dot');
-        if (dot) dot.remove();
-        lineEl.textContent = lineNum;
-      } else {
-        // 添加书签
-        bookmarks[lineNum] = true;
-        lineEl.textContent = '';
-        lineEl.classList.add('has-bookmark');
+    const updateLineBookmark = (lineEl, lineNum, marked) => {
+      lineEl.classList.toggle('has-bookmark', marked);
+      lineEl.textContent = marked ? '' : lineNum;
+      if (marked) {
         const dot = document.createElement('div');
         dot.className = 'bookmark-dot';
         lineEl.appendChild(dot);
       }
+    };
+
+    const renderLineNumbers = () => {
+      const viewport = lineNumbers.clientHeight;
+      if (!viewport) return;
+      const count = getLineCount();
+      const lineHeight = Math.floor(editorFontSize * 1.8 * 64) / 64;
+      const resized = lineHeight !== lineNumberHeight;
+      if (resized || lineNumberCount !== count) {
+        lineNumberTrack.style.height = `${lineHeight * count}px`;
+        lineNumberHeight = lineHeight;
+        lineNumberCount = count;
+      }
+      lineNumbers.scrollTop = editorTextarea.scrollTop;
+      const scrollTop = lineNumbers.scrollTop;
+      const start = Math.max(1, Math.floor(scrollTop / lineHeight) - 2);
+      const end = Math.min(count, Math.ceil((scrollTop + viewport) / lineHeight) + 3);
+      for (const [line, node] of lineNumberCards) {
+        if (line >= start && line <= end) continue;
+        node.remove();
+        lineNumberCards.delete(line);
+      }
+      for (let line = start; line <= end; line++) {
+        const marked = !!bookmarks[line];
+        let node = lineNumberCards.get(line);
+        if (!node) {
+          node = document.createElement('div');
+          node.className = 'line-num';
+          node.dataset.line = line;
+          node.addEventListener('click', () => toggleBookmark(line, node));
+          updateLineBookmark(node, line, marked);
+          lineNumberCards.set(line, node);
+          lineNumberTrack.appendChild(node);
+          node.style.top = `${(line - 1) * lineHeight}px`;
+          node.style.height = `${lineHeight}px`;
+        } else {
+          if (resized) {
+            node.style.top = `${(line - 1) * lineHeight}px`;
+            node.style.height = `${lineHeight}px`;
+          }
+          if (node.classList.contains('has-bookmark') !== marked) updateLineBookmark(node, line, marked);
+        }
+      }
+    };
+
+    const scheduleLineNumbersRender = () => {
+      if (lineNumberFrame) return;
+      lineNumberFrame = requestAnimationFrame(() => {
+        lineNumberFrame = 0;
+        renderLineNumbers();
+      });
+    };
+
+    new ResizeObserver(renderLineNumbers).observe(lineNumbers);
+
+    const toggleBookmark = async (lineNum, lineEl) => {
+      if (bookmarks[lineNum]) delete bookmarks[lineNum];
+      else bookmarks[lineNum] = true;
+      updateLineBookmark(lineEl, lineNum, !!bookmarks[lineNum]);
       playSound('click');
       // 持久化书签
       const filePath = editingFile ? (editingFile.parentPath ? `${editingFile.parentPath}/${editingFile.name}` : editingFile.name) : null;
@@ -349,6 +303,7 @@
     };
 
     const escapeHtml = (str) => str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const escapeAttr = (str) => escapeHtml(String(str)).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
     // ========== Selection Clamping ==========
     const clampSelection = () => {

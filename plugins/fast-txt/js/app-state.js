@@ -136,7 +136,19 @@
       const q = searchQuery.toLowerCase();
       return base.filter(f => f.name.toLowerCase().includes(q));
     };
-    const getLineCount = () => editorContent.split('\n').length;
+    let countedContent = null;
+    let countedLines = 1;
+    const getLineCount = () => {
+      if (countedContent === editorContent) return countedLines;
+      countedContent = editorContent;
+      countedLines = 1;
+      let offset = editorContent.indexOf('\n');
+      while (offset !== -1) {
+        countedLines++;
+        offset = editorContent.indexOf('\n', offset + 1);
+      }
+      return countedLines;
+    };
 
     const getFooterButtons = () => {
       const btns = [

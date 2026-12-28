@@ -1,11 +1,7 @@
     // ========== PluginSDK: playSound ==========
-    const _pluginAudioCache = {};
-    const _pluginSoundMap = {
-      click: 'sounds/click.mp3', change: 'sounds/change.mp3',
-      OK: 'sounds/OK.mp3', exit: 'sounds/exit.mp3', error: 'sounds/error.mp3',
-      bengbeng: 'sounds/bengbeng.mp3', loading: 'sounds/loading.mp3',
-      home: 'sounds/home.mp3', setting: 'sounds/setting.mp3'
-    };
+    const _validSoundNames = new Set([
+      'click', 'change', 'OK', 'exit', 'error', 'bengbeng', 'loading', 'home', 'setting'
+    ]);
 
     // 音量/静音设置: 取自母程序 (经主进程镜像下发, 见 plugin-preload.js 的 hundun.sound)
     // 修复: 旧版硬编码 audio.volume = 0.5, 无视用户音量滑块与静音开关 ——
@@ -34,33 +30,12 @@
 
     const playSound = async (name) => {
       const volume = _resolveSoundVolume();
-      if (volume <= 0) return; // 静音: 不创建也不播放
+      if (volume <= 0 || !_validSoundNames.has(name)) return;
       try {
-        const src = _pluginSoundMap[name];
-        if (!src) return;
-        const path = require('path');
-        // 项目根目录: plugins/fast-cmd/ → 往上两级
-        const root = path.resolve(__dirname || '.', '..', '..');
-        const absPath = path.join(root, src).replace(/\\/g, '/');
-        const fileUrl = 'file:///' + absPath;
-        if (!_pluginAudioCache[name]) {
-          _pluginAudioCache[name] = new Audio(fileUrl);
-        }
-        const audio = _pluginAudioCache[name];
-        audio.currentTime = 0;
-        audio.volume = volume;
-        audio.play().catch(() => {
-          // 文件缺失/解码失败 → 兜底走 IPC (主窗口播放, 音量同样按用户设置)
-          if (window.hundun && window.hundun.host && window.hundun.host.playSound) {
-            window.hundun.host.playSound(name);
-          }
-        });
-      } catch (e) {
-        // fallback: IPC
         if (window.hundun && window.hundun.host && window.hundun.host.playSound) {
-          window.hundun.host.playSound(name);
+          await window.hundun.host.playSound(name);
         }
-      }
+      } catch (_) {}
     };
 
     // ========== returnToParent ==========

@@ -47,6 +47,8 @@
       active.forEach((f, i) => f.order = i);
       saveFiles();
       playSound('click');
-      fileList.innerHTML = '';
+      renderedFileIds = null;
+      selectedFileCard = null;
+      draggingFileCard = null;
       updateUI();
     };

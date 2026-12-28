@@ -1,6 +1,10 @@
     // ========== Render: 音乐库 (抽屉1) + 分组弹层 ==========
     const groupListEl = () => document.getElementById('groupList');
     const songListEl = () => document.getElementById('songList');
+    let selectedSongCard = null;
+    let renderedSongFiles = [];
+    let songListBound = false;
+    const escapeAttr = (str) => escapeHtml(str).replace(/'/g, '&#39;');
 
     const renderLibrary = () => {
       renderGroups();
@@ -46,7 +50,7 @@
       // 全部音乐 (虚拟分组, 永远第一且不可移除)
       mk('all', MusicI18n.t('library.groupAll'), libraryFiles.length, true);
       for (const g of groups) {
-        mk(g.id, g.name, g.tracks.filter(f => libraryFiles.includes(f)).length, false);
+        mk(g.id, g.name, g.tracks.filter(f => libraryFileSet.has(f)).length, false);
       }
 
       renderKeyboardFocus();   // 分组列重绘后补回键盘焦点环
@@ -55,13 +59,15 @@
     const renderSongs = () => {
       const wrap = songListEl();
       if (!wrap) return;
-      wrap.innerHTML = '';
+      selectedSongCard = null;
       const list = getVisibleTracks();
+      renderedSongFiles = list;
       const playingFile = currentTrack();
       // 删歌 / 切组 / 搜索过滤后, 选中行可能越界: 收到最后一条, 空列表则清空
       if (libSelectedIdx >= list.length) libSelectedIdx = list.length - 1;
 
       if (!list.length) {
+        wrap.innerHTML = '';
         const empty = document.createElement('div');
         empty.className = 'd1-empty';
         const filtered = libraryFiles.length > 0 && (searchQuery.trim() || currentGroupId !== 'all');
@@ -79,58 +85,77 @@
         return;
       }
 
+      const playTitle = escapeAttr(MusicI18n.t('library.play'));
+      const groupTitle = escapeAttr(MusicI18n.t('library.addGroup'));
+      const delTitle = escapeAttr(MusicI18n.t('library.del'));
+      let html = '';
       list.forEach((file, idx) => {
-        const card = document.createElement('div');
-        card.className = 'song-card' +
-          (idx === libSelectedIdx ? ' selected' : '') +
-          (file === playingFile ? ' playing' : '');
-        card.dataset.file = file;
-        card.innerHTML =
+        const ext = fileExt(file);
+        html +=
+          '<div class="song-card' + (file === playingFile ? ' playing' : '') +
+            '" data-index="' + idx + '" data-file="' + escapeAttr(file) + '">' +
           '<span class="song-note">♪</span>' +
-          '<span class="song-name"></span>' +
-          '<span class="song-ext"></span>' +
+          '<span class="song-name">' + escapeHtml(displayStem(file)) + '</span>' +
+          '<span class="song-ext"' + (ext ? '' : ' style="display:none"') + '>' + escapeHtml(ext || '') + '</span>' +
           '<div class="song-actions">' +
-          '  <button class="song-btn sb-play" title="' + escapeHtml(MusicI18n.t('library.play')) + '">' +
+          '  <button class="song-btn sb-play" title="' + playTitle + '">' +
           '    <svg class="btn-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7,4 7,20 19,12"/></svg>' +
           '  </button>' +
-          '  <button class="song-btn sb-group" title="' + escapeHtml(MusicI18n.t('library.addGroup')) + '">＋</button>' +
-          '  <button class="song-btn sb-del" title="' + escapeHtml(MusicI18n.t('library.del')) + '">🗑</button>' +
-          '</div>';
-        card.querySelector('.song-name').textContent = displayStem(file);
-        const extEl = card.querySelector('.song-ext');
-        const ext = fileExt(file);
-        if (ext) extEl.textContent = ext; else extEl.style.display = 'none';
+          '  <button class="song-btn sb-group" title="' + groupTitle + '">＋</button>' +
+          '  <button class="song-btn sb-del" title="' + delTitle + '">🗑</button>' +
+          '</div></div>';
+      });
+      wrap.innerHTML = html;
 
-        card.addEventListener('click', () => {
+      renderSongSelection();
+      if (!songListBound) {
+        songListBound = true;
+        wrap.addEventListener('click', async (e) => {
+          const card = e.target.closest('.song-card');
+          if (!card || !wrap.contains(card)) return;
+          const idx = Number(card.dataset.index);
+          const file = renderedSongFiles[idx];
+          if (!file) return;
+          const button = e.target.closest('.song-btn');
+          if (button) {
+            e.stopPropagation();
+            if (button.classList.contains('sb-play')) {
+              playSound('OK');
+              await queuePlayTrack(file);
+            } else if (button.classList.contains('sb-group')) {
+              playSound('click');
+              openGroupPopover(file, button);
+            } else if (button.classList.contains('sb-del')) {
+              await deleteTrack(file);
+            }
+            return;
+          }
           libSelectedIdx = idx;
           libZone = 'songs';
-          renderSongs();
+          renderSongSelection();
         });
-        card.addEventListener('dblclick', () => { queuePlayTrack(file); });
-        card.querySelector('.sb-play').addEventListener('click', async (e) => {
-          e.stopPropagation();
-          playSound('OK');
-          await queuePlayTrack(file);
+        wrap.addEventListener('dblclick', (e) => {
+          if (e.target.closest('.song-btn')) return;
+          const card = e.target.closest('.song-card');
+          if (!card || !wrap.contains(card)) return;
+          const file = renderedSongFiles[Number(card.dataset.index)];
+          if (file) queuePlayTrack(file);
         });
-        card.querySelector('.sb-group').addEventListener('click', (e) => {
-          e.stopPropagation();
-          playSound('click');
-          openGroupPopover(file, e.currentTarget);
-        });
-        card.querySelector('.sb-del').addEventListener('click', async (e) => {
-          e.stopPropagation();
-          await deleteTrack(file);
-        });
-        wrap.appendChild(card);
-      });
+      }
+    };
 
-      renderKeyboardFocus();   // 歌曲列重绘后补回键盘焦点环
+    const renderSongSelection = () => {
+      const card = songListEl()?.children[libSelectedIdx];
+      if (selectedSongCard !== card) {
+        selectedSongCard?.classList.remove('selected');
+        card?.classList.add('selected');
+        selectedSongCard = card;
+      }
+      renderKeyboardFocus();
     };
 
     const scrollToSelectedSong = () => {
-      const wrap = songListEl();
-      const sel = wrap && wrap.querySelector('.song-card.selected');
-      if (sel) sel.scrollIntoView({ block: 'nearest' });
+      selectedSongCard?.scrollIntoView({ block: 'nearest' });
     };
 
     // ---------- 通用弹层 (分组管理 / 导入菜单) ----------

@@ -15,11 +15,9 @@
       bindEvents();
 
       // 数据加载: 设置(播放模式) → 分组 → 磁盘扫描 (磁盘为曲目事实来源)
-      await loadSettings();
-      await loadGroups();
+      await Promise.all([loadSettings(), loadGroups()]);
       await refreshLibrary(true);
 
-      renderAll();
       updateSeekUi();
       // 键盘默认选中「播放/暂停」
       uiFocus = 'transport';

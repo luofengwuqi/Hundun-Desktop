@@ -11,17 +11,20 @@
       clampSelection();
     };
 
+    let renderedFileIds = null;
+    let selectedFileCard = null;
+    let draggingFileCard = null;
+
     const renderFileList = () => {
       const list = getDisplayFiles();
       if (isRenaming) { updateFileListSelection(list); return; }
       // 空列表一律重建: 保证空态 (还没有脚本/回收站为空/系统不支持) 始终渲染且随模式切换更新
       if (list.length === 0) { rebuildFileListDOM(list); return; }
 
-      const cards = fileList.querySelectorAll('.fcmd-file-card');
-      let sameSet = cards.length === list.length;
+      let sameSet = renderedFileIds !== null && renderedFileIds.length === list.length;
       if (sameSet) {
         for (let i = 0; i < list.length; i++) {
-          if (cards[i].dataset.fileId !== list[i].id) { sameSet = false; break; }
+          if (renderedFileIds[i] !== list[i].id) { sameSet = false; break; }
         }
       }
       if (!sameSet) { rebuildFileListDOM(list); }
@@ -29,7 +32,9 @@
     };
 
     const rebuildFileListDOM = (list) => {
-      fileList.innerHTML = '';
+      selectedFileCard = null;
+      draggingFileCard = null;
+      renderedFileIds = list.map(file => file.id);
       if (list.length === 0) {
         const emptyDiv = document.createElement('div');
         emptyDiv.className = 'fcmd-empty';
@@ -52,66 +57,48 @@
           <div class="empty-text">${emptyText}</div>
           <div class="empty-hint">${emptyHint}</div>
         `;
-        fileList.appendChild(emptyDiv);
+        fileList.replaceChildren(emptyDiv);
         return;
       }
 
-      list.forEach((file, idx) => {
-        const card = document.createElement('div');
-        card.className = 'fcmd-file-card';
-        if (selectedRow === 0 && selectedCol === idx && !isSearchFocused) card.classList.add('selected');
-        if (dragFileId === file.id) card.classList.add('dragging');
-        if (file.deleted) card.classList.add('is-deleted');
-        card.draggable = true;
-        card.dataset.fileId = file.id;
-
+      let html = '';
+      for (let idx = 0; idx < list.length; idx++) {
+        const file = list[idx];
         const icon = FastCmdPlatform.iconFor(file.name);
-
         const dotIdx = file.name.lastIndexOf('.');
         const ext = dotIdx > 0 ? file.name.substring(dotIdx).toUpperCase() : '';
-        card.innerHTML = `
-          <div class="file-icon">${icon}</div>
-          <div class="file-info">
-            <div class="file-name">${escapeHtml(file.name)}</div>
-          </div>
-          ${ext ? `<span class="file-ext-badge">${ext}</span>` : ''}
-          ${file.deleted ? `<div class="file-deleted-badge">${FastCmdI18n.t('file.deleted')}</div>` : ''}
-          <button class="file-rename-btn" title="${FastCmdI18n.t('file.rename')}">✎</button>
-        `;
-
-        card.addEventListener('dragstart', (e) => handleFileDragStart(e, file));
-        card.addEventListener('dragend', handleFileDragEnd);
-        card.addEventListener('click', () => handleFileClick(file));
-        const renameBtn = card.querySelector('.file-rename-btn');
-        if (renameBtn) {
-          renameBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            if (!isTrashMode) startRename(file);
-          });
-        }
-        fileList.appendChild(card);
-      });
+        const classes = ['fcmd-file-card'];
+        if (selectedRow === 0 && selectedCol === idx && !isSearchFocused) classes.push('selected');
+        if (dragFileId === file.id) classes.push('dragging');
+        if (file.deleted) classes.push('is-deleted');
+        html += `<div class="${classes.join(' ')}" draggable="true" data-file-id="${escapeAttr(file.id)}">` +
+          `<div class="file-icon">${icon}</div>` +
+          `<div class="file-info"><div class="file-name">${escapeHtml(file.name)}</div></div>` +
+          (ext ? `<span class="file-ext-badge">${escapeHtml(ext)}</span>` : '') +
+          (file.deleted ? `<div class="file-deleted-badge">${FastCmdI18n.t('file.deleted')}</div>` : '') +
+          `<button class="file-rename-btn" title="${escapeAttr(FastCmdI18n.t('file.rename'))}">✎</button>` +
+          '</div>';
+      }
+      fileList.innerHTML = html;
+      updateFileListSelection(list);
     };
 
     const updateFileListSelection = (list) => {
-      const cards = fileList.querySelectorAll('.fcmd-file-card');
-      cards.forEach((card, idx) => {
-        const file = list[idx];
-        if (!file) return;
-        const isSelected = selectedRow === 0 && selectedCol === idx && !isSearchFocused;
-        const wasSelected = card.classList.contains('selected');
-        if (isSelected !== wasSelected) card.classList.toggle('selected', isSelected);
-        const isDragging = dragFileId === file.id;
-        const wasDragging = card.classList.contains('dragging');
-        if (isDragging !== wasDragging) card.classList.toggle('dragging', isDragging);
-        const isDeleted = file.deleted;
-        const wasDeleted = card.classList.contains('is-deleted');
-        if (isDeleted !== wasDeleted) card.classList.toggle('is-deleted', isDeleted);
-        const nameEl = card.querySelector('.file-name');
-        if (nameEl && nameEl.textContent !== file.name && !(isRenaming && renamingFileId === file.id)) {
-          nameEl.textContent = file.name;
-        }
-      });
+      const selectedIdx = selectedRow === 0 && !isSearchFocused ? selectedCol : -1;
+      const nextSelected = fileList.children[selectedIdx] || null;
+      if (nextSelected !== selectedFileCard) {
+        selectedFileCard?.classList.remove('selected');
+        nextSelected?.classList.add('selected');
+        selectedFileCard = nextSelected;
+      }
+
+      const dragIdx = dragFileId && renderedFileIds ? renderedFileIds.indexOf(dragFileId) : -1;
+      const nextDragging = dragIdx >= 0 ? (fileList.children[dragIdx] || null) : null;
+      if (nextDragging !== draggingFileCard) {
+        draggingFileCard?.classList.remove('dragging');
+        nextDragging?.classList.add('dragging');
+        draggingFileCard = nextDragging;
+      }
     };
 
     const renderFooter = () => {
@@ -174,6 +161,7 @@
     };
 
     const escapeHtml = (str) => str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const escapeAttr = (str) => escapeHtml(String(str)).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
     // ========== Selection Clamping ==========
     const clampSelection = () => {

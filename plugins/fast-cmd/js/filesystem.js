@@ -1,5 +1,6 @@
     // ========== File System Helpers ==========
     const fsAPI = () => window.hundun && window.hundun.fs ? window.hundun.fs : null;
+    const readFileEntries = (api, directory = '') => api.readDir(directory, { metadata: false });
 
     // ========== 回收站唯一命名 ==========
     const pickFreeName = async (rel, name) => {
@@ -28,7 +29,7 @@
     const createDefaultFiles = async () => {
       const api = fsAPI();
       if (!api) return;
-      const existing = await api.readDir('');
+      const existing = await readFileEntries(api);
       if (existing.length > 0) return;
       // 默认脚本按平台生成 (Windows: hello.bat + hello.ps1 / Linux: hello.sh)
       for (const type of FastCmdPlatform.createTypes) {
@@ -42,9 +43,13 @@
       const api = fsAPI();
       if (!api) { files = []; return; }
 
-      let orderMap = {};
+      const [orderJson, activeEntries, trashEntries] = await Promise.all([
+        api.readFile(ORDER_FILE).catch(() => null),
+        readFileEntries(api),
+        readFileEntries(api, TRASH_DIR)
+      ]);
+      const orderMap = Object.create(null);
       try {
-        const orderJson = await api.readFile(ORDER_FILE);
         if (orderJson) {
           const parsed = JSON.parse(orderJson);
           if (parsed && Array.isArray(parsed.ids)) {
@@ -53,8 +58,6 @@
         }
       } catch (_) {}
 
-      const activeEntries = await api.readDir('');
-      const trashEntries = await api.readDir(TRASH_DIR);
       const newFiles = [];
       let maxOrder = 0;
 

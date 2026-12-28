@@ -43,6 +43,8 @@
     importing: '正在导入…', imported: '已导入 {count} 个文件',
     importFailed: '{count} 个文件导入失败', importNone: '没有可导入的 PDF / JPG / PNG 文件',
     importSkipped: '已跳过 {count} 个不支持的文件',
+    importSourceRetained: '{count} 个文件已复制，源文件未能移除',
+    importBusy: 'FastImage 正忙，请稍后重新拖入',
     rename: '重命名 (M)', deletedBadge: '已删除', renameFailed: '重命名失败',
     renameInvalid: '名称里不能包含 \\ / : * ? " < > | 这些字符，也不能是 . 或 ..',
     renameUnsupported: '只支持 .pdf / .jpg / .jpeg / .png 文件',
@@ -95,6 +97,8 @@
     importing: 'Importing…', imported: 'Imported {count} files',
     importFailed: '{count} imports failed', importNone: 'No PDF / JPG / PNG files to import',
     importSkipped: 'Skipped {count} unsupported files',
+    importSourceRetained: 'Copied {count} files without removing their originals',
+    importBusy: 'FastImage is busy. Drop the files again when ready.',
     rename: 'Rename (M)', deletedBadge: 'DELETED', renameFailed: 'RENAME FAILED',
     renameInvalid: 'Name cannot contain \\ / : * ? " < > |, and cannot be . or ..',
     renameUnsupported: 'Only .pdf / .jpg / .jpeg / .png files are supported',
@@ -115,7 +119,7 @@
   for (const element of document.querySelectorAll('[data-label]')) element.textContent = window.fastImageText(element.dataset.label)
   for (const element of document.querySelectorAll('[data-title]')) {
     const label = window.fastImageText(element.dataset.title)
-    element.title = label
+    if (!element.hasAttribute('data-no-tooltip')) element.title = label
     element.setAttribute('aria-label', label)
   }
   for (const element of document.querySelectorAll('[data-placeholder]')) {

@@ -6,8 +6,8 @@
  * 覆盖:
  *  1. renderer → 主进程同步 (sound:sync) 与主进程镜像读取 (sound:get-sync / getSettings)
  *  2. 插件 preload hundun.sound.getSettings() 初值 = 母程序设置
- *  3. 插件直放音效 volume = 用户设置 (修复前硬编码 0.5)
- *  4. 静音后插件不创建/不播放 Audio, 也不触发 IPC 兜底
+ *  3. 插件音效统一经宿主 IPC 播放, 不各自创建 Audio 管线
+ *  4. 静音后插件不触发宿主播放
  *  5. 设置变更广播到插件窗口并即时生效
  *  6. 插件 → 主进程 → 主窗口 play-sound 转发链路 (calculator 等走此路)
  */
@@ -82,15 +82,24 @@ app.whenReady().then(async () => {
   const s1 = await pluginWin.webContents.executeJavaScript(`window.hundun.sound.getSettings()`)
   check('2. 插件读取到母程序设置 volume=20', s1 && s1.volume === 20 && s1.soundEnabled === true, JSON.stringify(s1))
 
-  // 直放音量跟随设置 (测试页位于 scripts/, sounds 路径不存在 → play 失败 → IPC 兜底)
+  await pluginWin.webContents.executeJavaScript(`
+    window.__soundCalls = []
+    const originalPlaySound = window.hundun.host.playSound
+    window.hundun.host.playSound = async (name) => {
+      window.__soundCalls.push(name)
+      return await originalPlaySound(name)
+    }
+    true
+  `)
   await pluginWin.webContents.executeJavaScript(`playSound('click'); 'ok'`)
-  await sleep(400)
-  const v1 = await pluginWin.webContents.executeJavaScript(
-    `_pluginAudioCache && _pluginAudioCache.click ? _pluginAudioCache.click.volume : null`)
-  check('3. 插件直放音量 = 0.2 (不再硬编码 0.5)', v1 !== null && Math.abs(v1 - 0.2) < 1e-9, 'volume=' + v1)
+  await sleep(250)
+  const calls1 = await pluginWin.webContents.executeJavaScript(`window.__soundCalls.slice()`)
+  check('3. 插件音效统一经宿主 IPC 播放', calls1.includes('click'), JSON.stringify(calls1))
+  check('3a. 插件不再各自创建 Audio 元素',
+    await pluginWin.webContents.executeJavaScript(`document.querySelectorAll('audio').length === 0`))
 
   const recv1 = await mainWindow.webContents.executeJavaScript(`window.__received.slice()`)
-  check('3b. 播放失败自动兜底 IPC → 主窗口', recv1.includes('click'), JSON.stringify(recv1))
+  check('3b. 宿主 IPC → 主窗口收到 play-sound', recv1.includes('click'), JSON.stringify(recv1))
 
   // 静音
   await mainWindow.webContents.executeJavaScript(`window.electronAPI.syncSoundSettings({ soundEnabled: false, volume: 20 })`)
@@ -100,9 +109,8 @@ app.whenReady().then(async () => {
 
   await pluginWin.webContents.executeJavaScript(`playSound('OK'); 'ok'`)
   await sleep(300)
-  const v2 = await pluginWin.webContents.executeJavaScript(
-    `_pluginAudioCache && _pluginAudioCache.OK ? _pluginAudioCache.OK.volume : undefined`)
-  check('4b. 静音时不创建/不播放 Audio', typeof v2 === 'undefined', 'cache.OK=' + String(v2))
+  const calls2 = await pluginWin.webContents.executeJavaScript(`window.__soundCalls.slice()`)
+  check('4b. 静音时不触发宿主播放', !calls2.includes('OK'), JSON.stringify(calls2))
   const recv2 = await mainWindow.webContents.executeJavaScript(`window.__received.slice()`)
   check('4c. 静音时不触发 IPC 兜底', !recv2.includes('OK'), JSON.stringify(recv2))
 
@@ -110,9 +118,9 @@ app.whenReady().then(async () => {
   await mainWindow.webContents.executeJavaScript(`window.electronAPI.syncSoundSettings({ soundEnabled: true, volume: 5 })`)
   await sleep(100)
   await pluginWin.webContents.executeJavaScript(`playSound('click'); 'ok'`)
-  await sleep(400)
-  const v3 = await pluginWin.webContents.executeJavaScript(`_pluginAudioCache.click.volume`)
-  check('5. 音量修改后立即生效 (0.05)', Math.abs(v3 - 0.05) < 1e-9, 'volume=' + v3)
+  await sleep(250)
+  const calls3 = await pluginWin.webContents.executeJavaScript(`window.__soundCalls.slice()`)
+  check('5. 解除静音后立即恢复宿主播放', calls3.filter(name => name === 'click').length === 2, JSON.stringify(calls3))
 
   // IPC 转发链路 (calculator 走此路)
   await pluginWin.webContents.executeJavaScript(`window.hundun.host.playSound('change'); 'ok'`)

@@ -77,6 +77,8 @@
       min-height: 48px;
       overflow: hidden;
       position: relative;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 52px;
     }
 
     .fcmd-file-card.selected {

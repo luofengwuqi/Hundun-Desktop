@@ -66,7 +66,11 @@ app.whenReady().then(async () => {
   const pm = new PluginManager(mainWindow)
 
   // ---------- A. launch 启动 fast-txt → 藏母显子 ----------
-  const ra = await pm.launchPluginWithTransition('fast-txt')
+  const launch = pm.launchPluginWithTransition('fast-txt', { handoffDelay: 500 })
+  for (let attempt = 0; attempt < 10 && !pm.getPluginWindow('fast-txt'); attempt++) await sleep(15)
+  check('A. 关机动画期间已准备子窗口，母窗口保持可见',
+    mainWindow.isVisible() && pm.getPluginWindow('fast-txt') && !pm.getPluginWindow('fast-txt').isVisible())
+  const ra = await launch
   await sleep(400)
   check('A. launch 启动成功且母程序隐藏', ra && ra.success === true && !mainWindow.isVisible(),
     `success=${ra && ra.success}, mainVisible=${mainWindow.isVisible()}`)

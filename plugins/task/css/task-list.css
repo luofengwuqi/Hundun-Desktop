@@ -37,6 +37,8 @@
       flex-shrink: 0;
       overflow: hidden;
       position: relative;
+      content-visibility: auto;
+      contain-intrinsic-size: auto 56px;
     }
 
     .task-card.selected {

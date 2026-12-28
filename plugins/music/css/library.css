@@ -186,6 +186,8 @@
   padding: 6px 8px 6px 12px;
   cursor: pointer;
   transition: border-color 0.15s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
 }
 
 .song-card:hover { border-color: var(--accent-primary); }

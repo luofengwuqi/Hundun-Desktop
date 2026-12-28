@@ -332,6 +332,9 @@ const base = await window.hundun.fs.getBasePath()
 // 列出目录 [{ name, isDirectory, mtime, size }]
 const entries = await window.hundun.fs.readDir('')
 
+// 只要文件名与目录标记时可跳过逐项 stat，适合大目录首屏
+const lightweight = await window.hundun.fs.readDir('', { metadata: false })
+
 // 读写 / 删除 / 重命名 / 存在性
 const text = await window.hundun.fs.readFile('note.md')
 await window.hundun.fs.writeFile('note.md', '# Hello')

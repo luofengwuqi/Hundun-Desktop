@@ -190,20 +190,10 @@ class FastImageService {
       if (!entry.isFile() || entry.name.startsWith('.')) continue
       const format = formatOf(entry.name)
       if (!format) continue
-      const target = path.join(dir, entry.name)
-      let stat
-      try {
-        stat = await fs.stat(target)
-      } catch (error) {
-        if (error.code === 'ENOENT') continue
-        throw error
-      }
       files.push({
         name: entry.name,
-        path: target,
-        format,
-        size: stat.size,
-        mtime: stat.mtimeMs
+        path: path.join(dir, entry.name),
+        format
       })
     }
     return files
@@ -211,8 +201,8 @@ class FastImageService {
 
   async library() {
     await this.ensureLibrary()
-    const order = await this.readOrder()
-    const [files, trash] = await Promise.all([
+    const [order, files, trash] = await Promise.all([
+      this.readOrder(),
       this.scanEntries(this.libraryRoot),
       this.scanEntries(this.trashRoot)
     ])

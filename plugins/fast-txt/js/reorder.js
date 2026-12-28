@@ -59,6 +59,8 @@
       saveFiles();
       playSound('click');
       // 强制重建文件列表DOM，确保排序后内容顺序正确
-      fileList.innerHTML = '';
+      renderedFileIds = null;
+      selectedFileCard = null;
+      draggingFileCard = null;
       updateUI();
     };
