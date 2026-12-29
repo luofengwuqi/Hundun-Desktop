@@ -71,6 +71,8 @@ const FastTXTI18n = (() => {
       plainText: '纯文本',
       markdown: 'Markdown',
       saved: '✓ 已保存',
+      saveFailed: '保存失败，仍保留当前编辑内容',
+      syncBusy: '正在同步仓库，请稍后打开文件',
       shortcuts: 'Ctrl+S 保存 | Ctrl+F 查找 | Ctrl+H 替换',
     },
 
@@ -214,6 +216,8 @@ const FastTXTI18n = (() => {
       plainText: 'Plain Text',
       markdown: 'Markdown',
       saved: '✓ Saved',
+      saveFailed: 'Could not save. Your edits are still open.',
+      syncBusy: 'Repository sync is running. Try opening the file again shortly.',
       shortcuts: 'Ctrl+S Save | Ctrl+F Find | Ctrl+H Replace',
     },
 

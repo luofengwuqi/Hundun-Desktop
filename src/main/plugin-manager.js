@@ -67,6 +67,9 @@ class PluginManager {
     // 过渡动画期间窗口已创建但还没 show、最小化/恢复的可见性抖动, 都会让可见性口径出现
     // 「看起来没人用」的空档, 于是两个会话能各自开出一份同一个插件的窗口
     this.parkedPlugins = new Set() // Set<pluginId>
+    // 插件主动上报“当前有文档在编辑/未保存” (同步前需要先保存并回首页)
+    this.editingPlugins = new Set()
+    this.syncInProgress = false
 
     // 外部文件授权 (决策80): 插件窗口 → 该窗口被允许原位读写的文件绝对路径
     this.openFileAuth = new Map() // BrowserWindow -> Set<absolutePath>
@@ -220,6 +223,58 @@ class PluginManager {
     return occupied
   }
 
+  getEditingPlugins() {
+    return [...this.editingPlugins].filter(pluginId => {
+      const win = this.windows.get(pluginId)
+      return win && !win.isDestroyed() && win.__hundunPageLoaded
+    })
+  }
+
+  async preparePluginsForSync(timeout = 8000) {
+    const editing = this.getEditingPlugins()
+    if (!editing.length) return { ok: true, prepared: [] }
+    const prepared = []
+    for (const pluginId of editing) {
+      const win = this.windows.get(pluginId)
+      if (!win || win.isDestroyed()) continue
+      const requestId = `sync-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      const response = await new Promise((resolve) => {
+        let settled = false
+        const finish = (value) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          ipcMain.removeListener('plugin:sync-prepare-result', handler)
+          resolve(value)
+        }
+        const handler = (event, id, result) => {
+          if (event.sender !== win.webContents || id !== requestId) return
+          finish(result && typeof result === 'object' ? result : { ok: false })
+        }
+        const timer = setTimeout(() => finish({ ok: false, message: '保存并退出编辑超时' }), Math.max(1000, timeout))
+        ipcMain.on('plugin:sync-prepare-result', handler)
+        try {
+          win.webContents.send('plugin:sync-prepare', requestId)
+        } catch (error) {
+          finish({ ok: false, message: error.message })
+        }
+      })
+      if (!response.ok) {
+        return { ok: false, code: 'PLUGIN_BUSY', pluginId, message: response.message || `${pluginId} 仍在编辑文档` }
+      }
+      this.editingPlugins.delete(pluginId)
+      prepared.push(pluginId)
+    }
+    return { ok: true, prepared }
+  }
+
+  refreshSyncedLibraries() {
+    for (const pluginId of ['fast-txt', 'fast-image']) {
+      const contents = this.windows.get(pluginId)?.webContents
+      if (contents && !contents.isDestroyed()) contents.send('plugin:sync-refresh')
+    }
+  }
+
   /**
    * 相对某会话而言"在别处运行"的插件列表 (镜像窗口用于徽章与冲突拦截)
    */
@@ -292,6 +347,15 @@ class PluginManager {
         manifest: plugin.manifest,
         state: plugin.state
       }
+    })
+
+    ipcMain.handle('plugin:setEditing', (event, active) => {
+      const pluginId = this._getWindowPluginId(event.sender)
+      if (!pluginId) return false
+      if (active && this.syncInProgress) return false
+      if (active) this.editingPlugins.add(pluginId)
+      else this.editingPlugins.delete(pluginId)
+      return true
     })
 
     // 插件 -> 主进程：获取所有已安装插件
@@ -828,6 +892,7 @@ class PluginManager {
         this.windows.delete(pluginId)
         this.pluginMinimized.delete(pluginId)
         this.parkedPlugins.delete(pluginId)
+        this.editingPlugins.delete(pluginId)
         if (plugin) {
           plugin.state = PluginState.UNLOADED
         }

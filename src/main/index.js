@@ -1258,6 +1258,38 @@ const isMainWindowSender = (event) => {
 
 const syncForbidden = () => ({ ok: false, code: 'FORBIDDEN', message: '当前窗口无权访问仓库同步' })
 
+const prepareSyncPlugins = async () => {
+  if (!pluginManager) return { ok: true }
+  try {
+    const result = await pluginManager.preparePluginsForSync()
+    if (result.ok) return { ok: true }
+    return {
+      ok: false,
+      code: 'PLUGIN_BUSY',
+      message: `${result.pluginId || '子程序'} 正在编辑文档，但未能自动保存并回到首页：${result.message || '请先手动保存'}`
+    }
+  } catch (error) {
+    return { ok: false, code: 'PLUGIN_BUSY', message: error && error.message ? error.message : String(error) }
+  }
+}
+
+const withSyncPreparation = async (task) => {
+  if (!pluginManager) return task()
+  if (pluginManager.syncInProgress) {
+    return { ok: false, code: 'SYNC_BUSY', message: '正在同步，请稍后重试' }
+  }
+  pluginManager.syncInProgress = true
+  try {
+    const prepared = await prepareSyncPlugins()
+    if (!prepared.ok) return prepared
+    const result = await task()
+    pluginManager.refreshSyncedLibraries()
+    return result
+  } finally {
+    pluginManager.syncInProgress = false
+  }
+}
+
 const syncErrorPayload = (err) => {
   const isGitError = err && err.name === 'GitError'
   const { sanitize } = require('./git-service')
@@ -1304,7 +1336,7 @@ ipcMain.handle('sync:preview', async (event) => {
 ipcMain.handle('sync:update-config', async (event, patch) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await getSyncService().updateConfig(patch && typeof patch === 'object' ? patch : {})
+    return await getSyncService().updateConfig(patch && typeof patch === 'object' ? patch : {}, withSyncPreparation)
   } catch (err) {
     return syncErrorPayload(err)
   }
@@ -1315,15 +1347,14 @@ ipcMain.handle('sync:link', async (event, payload) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   const p = payload && typeof payload === 'object' ? payload : {}
   try {
-    return await getSyncService().linkRemote({
+    return await withSyncPreparation(() => getSyncService().linkRemote({
       remoteUrl: p.remoteUrl,
       username: p.username,
       token: p.token,
       branch: p.branch,
       provider: p.provider
-    })
+    }))
   } catch (err) {
-    console.error('[Sync] link failed:', err && err.message)
     return syncErrorPayload(err)
   }
 })
@@ -1333,9 +1364,12 @@ ipcMain.handle('sync:gitee-create', async (event, payload) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   const p = payload && typeof payload === 'object' ? payload : {}
   try {
-    return await getSyncService().createGiteeRepo({ token: p.token, name: p.name, private: p.private !== false })
+    return await withSyncPreparation(() => getSyncService().createGiteeRepo({
+      token: p.token,
+      fullName: p.fullName,
+      private: p.private !== false
+    }))
   } catch (err) {
-    console.error('[Sync] gitee create failed:', err && err.message)
     return syncErrorPayload(err)
   }
 })
@@ -1344,12 +1378,11 @@ ipcMain.handle('sync:gitee-create', async (event, payload) => {
 // 拉取 / 推送 是非破坏的; 两个「覆盖」破坏性, 必须带 confirm:true 才会执行
 // (渲染层要点两次, IPC 层再校验一次, 防误调)。
 
-const runAction = async (event, fn) => {
+const runAction = async (event, fn, prepare = true) => {
   if (!isMainWindowSender(event)) return syncForbidden()
   try {
-    return await fn()
+    return prepare ? await withSyncPreparation(fn) : await fn()
   } catch (err) {
-    console.error('[Sync] action failed:', err && err.message)
     return syncErrorPayload(err)
   }
 }
@@ -1364,23 +1397,23 @@ const needsConfirm = () => ({
 ipcMain.handle('sync:unlink', (event, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {}
   if (p.confirm !== true) return needsConfirm()
-  return runAction(event, () => getSyncService().unlinkRemote())
+  return runAction(event, () => getSyncService().unlinkRemote(), false)
 })
 
 // 从云端拉取到本地: fetch + merge (不推送)
 ipcMain.handle('sync:pull', (event) => runAction(event, () => getSyncService().pull()))
 
-// 从本地推送到云端: commit + push (不拉取不合并)
+// 从本地推送到云端: 先拉取并合并非冲突项
 ipcMain.handle('sync:push', (event) => runAction(event, () => getSyncService().push()))
 
-// 从云端覆盖到本地 (破坏性): 先打备份 tag 再 reset --hard
+// 从云端覆盖到本地 (破坏性): 先打备份 tag，再只改勾选的文件
 ipcMain.handle('sync:overwrite-local', (event, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {}
   if (p.confirm !== true) return needsConfirm()
   return runAction(event, () => getSyncService().overwriteLocal())
 })
 
-// 从本地覆盖到云端 (破坏性): 先打备份 tag 再 push --force
+// 从本地覆盖到云端 (破坏性): 先打备份 tag，再推送范围内的覆盖提交
 ipcMain.handle('sync:overwrite-remote', (event, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {}
   if (p.confirm !== true) return needsConfirm()
@@ -1388,12 +1421,6 @@ ipcMain.handle('sync:overwrite-remote', (event, payload) => {
 })
 
 // 冲突解决: local (保留本地) / cloud (采用云端)。只按文件取值, 不做整体 reset。
-ipcMain.handle('sync:resolve', async (event, strategy) => {
-  if (!isMainWindowSender(event)) return syncForbidden()
-  try {
-    return await getSyncService().resolveConflicts(strategy)
-  } catch (err) {
-    console.error('[Sync] resolve failed:', err && err.message)
-    return syncErrorPayload(err)
-  }
-})
+ipcMain.handle('sync:resolve', (event, input) =>
+  runAction(event, () => getSyncService().resolveConflicts(input),
+    !['later', 'defer'].includes(typeof input === 'string' ? input : input?.strategy || input?.choice)))

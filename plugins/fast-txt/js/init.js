@@ -48,6 +48,21 @@
       // 添加 beforeunload 事件监听，窗口关闭前保存文档
       window.addEventListener('beforeunload', handleBeforeUnload);
 
+      if (window.hundun?.host?.onSyncPrepare) {
+        window.hundun.host.onSyncPrepare(async () => {
+          if (openingFile) return { ok: false };
+          if (editingFile && currentView === 'editor') {
+            if (await closeEditor() === false) return { ok: false, message: FastTXTI18n.t('status.saveFailed') };
+          }
+          return { ok: true };
+        });
+      }
+      window.hundun?.host?.onSyncRefresh?.(async () => {
+        if (currentView !== 'main' || openingFile) return;
+        await loadFilesFromDisk();
+        if (currentView === 'main') updateUI();
+      });
+
       // 同步母程序主题（如果可用，且本地无设置则使用母程序主题）
       if (window.hundun && window.hundun.host) {
         const savedTheme = localStorage.getItem('fasttxt-theme');

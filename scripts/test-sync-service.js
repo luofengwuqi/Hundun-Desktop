@@ -187,10 +187,10 @@ const lsRemote = () => {
 
     fs.writeFileSync(path.join(userDataDir, 'plugins/fast-txt/file/note.md'), 'local version')
     const result = await service.sync()
-    assert.strictEqual(result.ok, false)
+    assert.strictEqual(result.ok, true, '冲突不应阻塞其余内容同步')
     assert.strictEqual(result.code, 'CONFLICT')
     assert.ok(Array.isArray(result.conflicts) && result.conflicts.length >= 1, '应列出冲突文件')
-    assert.ok(result.conflicts.some(c => c.path.includes('note.md')))
+    assert.ok(result.conflicts.some(c => c.label.includes('note.md')))
   })
 
   await check('冲突按「保留本地」解决 → 本地内容胜出且推送成功', async () => {
@@ -319,6 +319,7 @@ const lsRemote = () => {
   await check('完全覆盖·云端→本地: 本地范围内多余文件被删, 未勾选插件保持', async () => {
     // 本地造一个 fast-txt 范围内的"多余文件"（云端没有、未跟踪）
     mk('plugins/fast-txt/file/local-only.txt', 'local only, untracked')
+    mk('plugins/music/file/song.mp3', 'paused local change')
 
     const res = await service.overwriteLocal()
     assert.strictEqual(res.ok, true, JSON.stringify(res).slice(0, 300))
@@ -326,22 +327,22 @@ const lsRemote = () => {
       !fs.existsSync(path.join(userDataDir, 'plugins/fast-txt/file/local-only.txt')),
       '本地范围内多余文件应被删（以云端为准）'
     )
-    assert.ok(
-      fs.existsSync(path.join(userDataDir, 'plugins/music/file/song.mp3')),
-      '未勾选 Music 的本地文件应保持现状'
+    assert.strictEqual(fs.readFileSync(path.join(userDataDir, 'plugins/music/file/song.mp3'), 'utf8'), 'paused local change')
+    assert.strictEqual(
+      git(userDataDir, ['show', `${res.backup}:plugins/fast-txt/file/local-only.txt`]).trim(),
+      'local only, untracked',
+      '备份应能恢复原本未跟踪的文件'
     )
   })
 
-  await check('取消勾选某插件 → 本地文件保留, 回报被取消跟踪清单', async () => {
+  await check('取消勾选某插件 → 仅暂停同步, 本地与云端文件都保留', async () => {
     const upd = await service.updateConfig({ scopes: { plugins: [] } })
     assert.strictEqual(upd.ok, true)
     const result = await service.sync()
     assert.strictEqual(result.ok, true, JSON.stringify(result).slice(0, 200))
-    assert.ok(Array.isArray(result.untracked) && result.untracked.length > 0, '应回报被取消跟踪的文件')
+    assert.deepStrictEqual(result.untracked, [], '取消勾选不应产生云端删除')
     assert.ok(lsRemote().includes('settings.json'), '设置仍应留在库里')
-    // sync 是合并式：分叉时 merge 会把云端尚未同步的插件文件保留（防丢数据），
-    // 所以"取消勾选的删除是否传播到云端"只在无分叉的 fast-forward 下发生，这里不做强断言。
-    // 取消勾选的效果由 untracked 清单回报 + 本地文件保留来体现。
+    assert.ok(lsRemote().includes('plugins/fast-txt/file/note.md'), '云端已有文件必须保留')
     assert.ok(fs.existsSync(path.join(userDataDir, 'plugins/fast-txt/file/note.md')), '本地文件必须保留')
   })
 

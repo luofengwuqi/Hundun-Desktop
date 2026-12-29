@@ -220,6 +220,26 @@ app.whenReady().then(async () => {
       return before + '>' + mdMode;
     })()`);
     check('4c. 非 .md 文件 Ctrl+Tab 不改变视图', txtIgnore === 'edit>edit', String(txtIgnore));
+
+    const syncSave = await js(`(async () => {
+      const file = editingFile;
+      const name = file.parentPath ? file.parentPath + '/' + file.name : file.name;
+      editorContent = 'edited before syncing';
+      const writeFile = window.hundun.fs.writeFile;
+      window.hundun.fs.writeFile = async () => false;
+      let blocked;
+      try {
+        blocked = await window.runSyncPrepare();
+      } finally {
+        window.hundun.fs.writeFile = writeFile;
+      }
+      const kept = currentView === 'editor' && editingFile === file && editorContent === 'edited before syncing';
+      const saved = await window.runSyncPrepare();
+      return { blocked: blocked.ok === false, kept, saved: saved.ok && currentView === 'main',
+        disk: await window.hundun.fs.readFile(name) };
+    })()`);
+    check('5. 同步前保存失败时阻止同步并保留编辑', syncSave.blocked && syncSave.kept, JSON.stringify(syncSave));
+    check('5. 保存成功才退出编辑并允许同步', syncSave.saved && syncSave.disk === 'edited before syncing', JSON.stringify(syncSave));
   } catch (err) {
     check('未捕获异常: ' + err.message, false);
   }

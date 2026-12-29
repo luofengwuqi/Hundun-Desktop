@@ -92,6 +92,40 @@ function execGit(gitPath, cwd, args, { timeout = GIT_TIMEOUT, env: extraEnv } = 
   })
 }
 
+function readBlob(repoDir, blobSha, { timeout = GIT_TIMEOUT, maxBuffer = 64 * 1024 * 1024 } = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      requireGitPath(),
+      BASE_CONFIG.concat(['cat-file', 'blob', String(blobSha || '')]),
+      {
+        cwd: repoDir,
+        timeout,
+        maxBuffer,
+        windowsHide: true,
+        encoding: 'buffer',
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+          GCM_INTERACTIVE: 'never',
+          GIT_ASKPASS: 'echo',
+          SSH_ASKPASS: 'echo',
+          GIT_OPTIONAL_LOCKS: '0',
+          LC_ALL: 'C',
+          LANG: 'C'
+        }
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err && typeof err.code === 'number' ? err.code : err ? 1 : 0,
+          stdout: stdout || Buffer.alloc(0),
+          stderr: String(stderr || '')
+        })
+      }
+    )
+  })
+}
+
 /**
  * 探测系统 git。结果缓存；force=true 可重新探测 (用户装了 git 后重试)。
  *
@@ -301,5 +335,6 @@ module.exports = {
   // 固定 BASE_CONFIG / 超时与缓冲上限), 但仍各自拼装语义化子命令 ——
   // 渲染进程永远传不进 git 参数。
   requireGitPath,
-  runGit: (cwd, args, opts) => execGit(requireGitPath(), cwd, args, opts)
+  runGit: (cwd, args, opts) => execGit(requireGitPath(), cwd, args, opts),
+  readBlob
 }

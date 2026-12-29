@@ -86,16 +86,27 @@
               <div class="setup-title">{{ t('repo.autoTitle') }}</div>
               <p class="setup-hint">{{ t('repo.autoHint') }}</p>
               <div class="field-row">
-                <input v-model="giteeName" ref="giteeNameEl" class="pt-input wide" :class="{ 'kb-selected': sel('input:giteeName') }" type="text" spellcheck="false" :placeholder="t('repo.autoName')" />
+                <div class="pt-input wide repo-fixed-name" :title="t('repo.autoName')">hundun-data</div>
                 <button
                   class="pt-btn primary"
                   :class="{ 'kb-selected': sel('button:createOnGitee') }"
                   :disabled="busy || (!tokenInput.trim() && !hasToken)"
                   :title="tokenInput.trim() ? '' : t('repo.useSavedToken')"
-                  @click="createOnGitee"
+                  @click="createOnGitee()"
                 >
                   {{ t('repo.autoCreate') }}
                 </button>
+              </div>
+              <div v-if="giteeRepos.length" class="repo-choice">
+                <p class="setup-hint">{{ t('repo.multiRepos') }}</p>
+                <button
+                  v-for="repo in giteeRepos"
+                  :key="repo.fullName"
+                  class="pt-btn"
+                  :class="{ 'kb-selected': sel('giteeRepo:' + repo.fullName) }"
+                  :disabled="busy"
+                  @click="createOnGitee(repo.fullName)"
+                >{{ repo.fullName }}</button>
               </div>
             </div>
 
@@ -158,12 +169,20 @@
             <div v-if="conflicts.length" class="conflict-box">
               <div class="conflict-title">{{ t('repo.conflictTitle') }}</div>
               <p class="setup-hint">{{ t('repo.conflictHint') }}</p>
-              <ul class="conflict-list">
-                <li v-for="c in conflicts" :key="c.path">{{ c.path }}</li>
-              </ul>
-              <div class="field-row">
-                <button class="pt-btn primary" :class="{ 'kb-selected': sel('resolve:local') }" :disabled="busy" @click="resolve('local')">{{ t('repo.keepLocal') }}</button>
-                <button class="pt-btn primary" :class="{ 'kb-selected': sel('resolve:cloud') }" :disabled="busy" @click="resolve('cloud')">{{ t('repo.keepCloud') }}</button>
+              <div class="conflict-list">
+                <div v-for="c in conflicts" :key="c.id" class="conflict-item">
+                  <div class="conflict-item-main">
+                    <div class="conflict-item-label" :title="c.label">{{ c.label }}</div>
+                    <div class="conflict-item-meta">
+                      {{ conflictReasonText(c) }} · {{ c.localExists ? t('repo.candidateLocalExists') : t('repo.candidateLocalDeleted') }} / {{ c.cloudExists ? t('repo.candidateCloudExists') : t('repo.candidateCloudDeleted') }}
+                    </div>
+                  </div>
+                  <div class="conflict-actions">
+                    <button class="pt-btn" :class="{ 'kb-selected': sel('conflict:' + c.id + ':local') }" :disabled="busy" @click="resolve('local', c.id)">{{ t('repo.keepLocal') }}</button>
+                    <button class="pt-btn" :class="{ 'kb-selected': sel('conflict:' + c.id + ':cloud') }" :disabled="busy" @click="resolve('cloud', c.id)">{{ t('repo.keepCloud') }}</button>
+                    <button class="pt-btn" :class="{ 'kb-selected': sel('conflict:' + c.id + ':later') }" :disabled="busy" @click="resolve('later', c.id)">{{ t('repo.conflictLater') }}</button>
+                  </div>
+                </div>
               </div>
             </div>
           </template>
@@ -233,7 +252,7 @@ const tokenInput = ref('')
 // 真实的令牌状态（token.bin 是否有内容）—— 只看 config.tokenStorage 会撒谎：
 // 解密失败/换机器后 config 里还是 'safeStorage'，但其实读不出令牌
 const hasToken = ref(false)
-const giteeName = ref('hundun-data')
+const giteeRepos = ref([])
 const manualUrl = ref('')
 const manualUser = ref('')
 
@@ -313,6 +332,14 @@ const tokenHint = computed(() => {
   return config.tokenStorage === 'plain' ? t('repo.tokenPlain') : t('repo.tokenSaved')
 })
 
+const conflictReasonText = (item) => {
+  if (!item) return ''
+  if (item.reason === 'both-added') return t('repo.conflictBothAdded')
+  if (item.reason === 'deleted-local') return t('repo.conflictDeletedLocal')
+  if (item.reason === 'deleted-cloud') return t('repo.conflictDeletedCloud')
+  return t('repo.conflictBothChanged')
+}
+
 const setBusy = (kind) => {
   busy.value = !!kind
   busyKind.value = kind || ''
@@ -363,6 +390,7 @@ const loadStatus = async () => {
       gitAvailable.value = !!res.gitAvailable
       gitVersion.value = res.gitVersion || ''
       pendingChanges.value = res.pendingChanges || 0
+      conflicts.value = Array.isArray(res.conflicts) ? res.conflicts : []
     } else {
       showResult(errorLines(res), true)
     }
@@ -400,24 +428,34 @@ const saveToken = async () => {
 
 // ========== 接入 ==========
 
-const createOnGitee = async () => {
+const createOnGitee = async (fullName = '') => {
   const bridge = api()
   if (!bridge || busy.value) return
   playSound('click')
   setBusy('gitee')
   conflicts.value = []
+  giteeRepos.value = []
   try {
     const res = await bridge.createGiteeRepo({
       // 输入框留空 = 用已保存的令牌（主进程会 fallback 到 readToken()）
       token: tokenInput.value.trim() || undefined,
-      name: giteeName.value.trim() || 'hundun-data',
+      fullName: fullName || undefined,
       private: true
     })
     if (res && res.ok) {
       tokenInput.value = ''
       hasToken.value = true
       await loadStatus()
-      showResult(t('repo.linkedOk'))
+      const linked = res.linked || {}
+      if (linked.conflicts && linked.conflicts.length) {
+        conflicts.value = linked.conflicts
+        showResult([t('repo.linkedWithConflicts', { count: linked.conflicts.length })])
+      } else {
+        showResult([res.reused ? t('repo.linkedExisting', { name: res.fullName || res.name }) : t('repo.linkedOk')])
+      }
+    } else if (res && res.code === 'GITEE_REPO_CHOICE' && Array.isArray(res.repos)) {
+      giteeRepos.value = res.repos
+      showResult([res.message || t('repo.multiRepos')], true)
     } else {
       showResult(errorLines(res), true)
     }
@@ -446,9 +484,9 @@ const linkExisting = async () => {
       tokenInput.value = ''
       hasToken.value = true
       await loadStatus()
-      if (res.code === 'CONFLICT' && Array.isArray(res.conflicts) && res.conflicts.length) {
+      if (Array.isArray(res.conflicts) && res.conflicts.length) {
         conflicts.value = res.conflicts
-        showResult([t('repo.conflictTitle')], false)
+        showResult([t('repo.linkedWithConflicts', { count: res.conflicts.length })], false)
       } else {
         showResult(t('repo.linkedOk'))
       }
@@ -497,9 +535,36 @@ const unlinkRemote = async () => {
 const persistScopes = async (next) => {
   const bridge = api()
   if (!bridge) return
-  const res = await bridge.updateConfig({ scopes: next })
-  if (res && res.ok) applyConfig(res.config)
-  else showResult(errorLines(res), true)
+  setBusy('scope')
+  try {
+    const res = await bridge.updateConfig({ scopes: next })
+    if (res && res.ok) {
+      applyConfig(res.config)
+      if (Array.isArray(res.conflicts)) conflicts.value = res.conflicts
+      const auto = res.autoSync
+      if (auto) {
+        if (auto.ok) {
+          const lines = [t('repo.autoSynced')]
+          if (auto.conflicts && auto.conflicts.length) {
+            lines.push(t('repo.autoSyncConflicts', { count: auto.conflicts.length }))
+          }
+          if (auto.skipped && auto.skipped.length) {
+            lines.push(t('repo.resultSkipped', { count: auto.skipped.length }))
+          }
+          showResult(lines, false)
+        } else {
+          showResult(errorLines(auto), true)
+        }
+      }
+      await loadStatus()
+    } else {
+      showResult(errorLines(res), true)
+    }
+  } catch (error) {
+    showResult([`${t('repo.failed')}: ${error.message}`], true)
+  } finally {
+    setBusy('')
+  }
 }
 
 const toggleScope = (key, value) => {
@@ -565,7 +630,12 @@ const run = async (action) => {
 
     if (res && res.ok) {
       await loadStatus()
-      showResult(describeAction(action, res))
+      const lines = describeAction(action, res)
+      if (Array.isArray(res.conflicts) && res.conflicts.length) {
+        conflicts.value = res.conflicts
+        lines.push(t('repo.autoSyncConflicts', { count: res.conflicts.length }))
+      }
+      showResult(lines)
     } else if (res && res.code === 'CONFLICT') {
       conflicts.value = Array.isArray(res.conflicts) ? res.conflicts : []
       await loadStatus()
@@ -584,17 +654,24 @@ const run = async (action) => {
   }
 }
 
-const resolve = async (strategy) => {
+const resolve = async (strategy, id = '') => {
   const bridge = api()
   if (!bridge || busy.value) return
   playSound('click')
   setBusy('resolve')
   try {
-    const res = await bridge.resolve(strategy)
+    const res = await bridge.resolve(id ? { id, strategy } : strategy)
     if (res && res.ok) {
-      conflicts.value = []
+      if (res.code === 'DEFERRED') {
+        conflicts.value = Array.isArray(res.conflicts) ? res.conflicts : conflicts.value
+        showResult([t('repo.conflictDeferred')])
+        return
+      }
+      conflicts.value = Array.isArray(res.conflicts) ? res.conflicts : []
       await loadStatus()
-      showResult([t('repo.resultOk', { count: Array.isArray(res.resolved) ? res.resolved.length : 0 })])
+      const lines = [t('repo.conflictResolved', { count: Array.isArray(res.resolved) ? res.resolved.length : 0 })]
+      if (conflicts.value.length) lines.push(t('repo.autoSyncConflicts', { count: conflicts.value.length }))
+      showResult(lines)
     } else if (res && res.code === 'CONFLICT') {
       conflicts.value = Array.isArray(res.conflicts) ? res.conflicts : conflicts.value
       showResult([t('repo.conflictTitle')], true)
@@ -633,12 +710,14 @@ const focusItems = computed(() => {
   ]
   if (!config.remoteUrl) {
     items.push(
-      { kind: 'input', key: 'giteeName' },
       { kind: 'button', key: 'createOnGitee' },
       { kind: 'input', key: 'manualUrl' },
       { kind: 'input', key: 'manualUser' },
       { kind: 'button', key: 'linkExisting' }
     )
+    for (const repo of giteeRepos.value) {
+      items.push({ kind: 'giteeRepo', fullName: repo.fullName })
+    }
   } else {
     items.push({ kind: 'scope', key: 'settings' })
     items.push({ kind: 'scope', key: 'installedPlugins' })
@@ -646,8 +725,11 @@ const focusItems = computed(() => {
       if (p.syncable) items.push({ kind: 'plugin', id: p.id })
     }
     if (conflicts.value.length) {
-      items.push({ kind: 'resolve', strategy: 'local' })
-      items.push({ kind: 'resolve', strategy: 'cloud' })
+      for (const conflict of conflicts.value) {
+        items.push({ kind: 'conflict', id: conflict.id, strategy: 'local' })
+        items.push({ kind: 'conflict', id: conflict.id, strategy: 'cloud' })
+        items.push({ kind: 'conflict', id: conflict.id, strategy: 'later' })
+      }
     }
     items.push({ kind: 'button', key: 'unlink' })
   }
@@ -658,14 +740,14 @@ const focusItems = computed(() => {
 const tokenOf = (item) => {
   if (!item) return ''
   if (item.kind === 'plugin') return `plugin:${item.id}`
-  if (item.kind === 'resolve') return `resolve:${item.strategy}`
+  if (item.kind === 'conflict') return `conflict:${item.id}:${item.strategy}`
+  if (item.kind === 'giteeRepo') return `giteeRepo:${item.fullName}`
   return `${item.kind}:${item.key}`
 }
 const curFocus = computed(() => focusItems.value[rightIndex.value] || null)
 const sel = (token) => side.value === 'right' && tokenOf(curFocus.value) === token
 
 const tokenInputEl = ref(null)
-const giteeNameEl = ref(null)
 const manualUrlEl = ref(null)
 const manualUserEl = ref(null)
 const focusInput = (el) => {
@@ -679,7 +761,6 @@ const activateRight = (item) => {
   switch (item.kind) {
     case 'input':
       if (item.key === 'token') focusInput(tokenInputEl.value)
-      else if (item.key === 'giteeName') focusInput(giteeNameEl.value)
       else if (item.key === 'manualUrl') focusInput(manualUrlEl.value)
       else if (item.key === 'manualUser') focusInput(manualUserEl.value)
       break
@@ -697,8 +778,11 @@ const activateRight = (item) => {
       if (p && p.syncable) togglePlugin(p.id, !included(p.id))
       break
     }
-    case 'resolve':
-      resolve(item.strategy)
+    case 'conflict':
+      resolve(item.strategy, item.id)
+      break
+    case 'giteeRepo':
+      createOnGitee(item.fullName)
       break
   }
 }
@@ -969,6 +1053,12 @@ const handleKeydown = (e) => {
 .pt-input::placeholder { color: var(--text-muted); }
 .pt-input:focus { border-color: var(--accent-primary); }
 .pt-input.wide { flex: 1 1 auto; }
+.repo-fixed-name {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  user-select: text;
+}
 
 /* 按钮: 掌机感 (2px 边框 + inset 底影) */
 .pt-btn {
@@ -1105,6 +1195,7 @@ const handleKeydown = (e) => {
 .setup-hint { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.55; }
 .field-row { display: flex; gap: 8px; align-items: center; }
 .field-row .pt-input { flex: 1; }
+.repo-choice { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 
 /* 已关联: 摘要条 */
 .linked-bar {
@@ -1183,11 +1274,45 @@ const handleKeydown = (e) => {
 .conflict-title { font-size: 12px; font-weight: 700; color: var(--accent-secondary); }
 .conflict-list {
   margin: 0;
-  padding-left: 16px;
+  padding: 0;
   font-size: 12px;
   color: var(--text-secondary);
-  max-height: 76px;
+  max-height: 132px;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.conflict-item {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-slot);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.conflict-item-main { flex: 1; min-width: 0; }
+.conflict-item-label {
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conflict-item-meta {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conflict-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 /* 结果条 */

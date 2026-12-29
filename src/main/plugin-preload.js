@@ -180,6 +180,28 @@ window.hundun = {
     },
     notify: (message, type = 'info') => {
       ipcRenderer.send('plugin:notify', { message, type })
+    },
+    setEditing: async (active) => {
+      return await ipcRenderer.invoke('plugin:setEditing', !!active)
+    },
+    onSyncPrepare: (callback) => {
+      const handler = async (_event, requestId) => {
+        let result = { ok: true }
+        try {
+          if (typeof callback === 'function') {
+            const value = await callback()
+            if (value && typeof value === 'object') result = value
+          }
+        } catch (error) {
+          result = { ok: false, message: error && error.message ? error.message : String(error) }
+        }
+        ipcRenderer.send('plugin:sync-prepare-result', requestId, result)
+      }
+      ipcRenderer.on('plugin:sync-prepare', handler)
+      return () => ipcRenderer.removeListener('plugin:sync-prepare', handler)
+    },
+    onSyncRefresh: callback => {
+      ipcRenderer.on('plugin:sync-refresh', () => callback())
     }
   },
 

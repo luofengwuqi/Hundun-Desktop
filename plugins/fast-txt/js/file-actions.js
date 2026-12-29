@@ -191,6 +191,7 @@
       playSound('click');
     };
 
+    let openingFile = false;
     const openFile = async (file) => {
       if (file.deleted) {
         await restoreFile(file);
@@ -204,8 +205,22 @@
       }
 
       const api = fsAPI();
-      if (!api) return;
+      if (!api || openingFile || editingFile) return;
+      const host = window.hundun?.host;
+      openingFile = true;
+      try {
+        if (host?.setEditing && !(await host.setEditing(true))) {
+          showToast('!', FastTXTI18n.t('status.syncBusy'));
+          return;
+        }
+        await openLibraryEditor(file, api);
+      } finally {
+        openingFile = false;
+        if (!editingFile) await host?.setEditing?.(false);
+      }
+    };
 
+    const openLibraryEditor = async (file, api) => {
       // 始终从磁盘读取最新内容（不信任缓存，防止旧数据覆盖新编辑）
       const subPath = file.parentPath ? `${file.parentPath}/${file.name}` : file.name;
       const diskContent = await api.readFile(subPath);
@@ -575,13 +590,17 @@
         // 写入磁盘（使用完整路径）
         if (api) {
           const subPath = editingFile.parentPath ? `${editingFile.parentPath}/${editingFile.name}` : editingFile.name;
-          await api.writeFile(subPath, newContent);
+          if ((await api.writeFile(subPath, newContent)) === false) {
+            showToast('!', FastTXTI18n.t('status.saveFailed'));
+            return false;
+          }
         }
-        saveFiles();
+        await saveFiles();
       }
       playSound('exit');
       currentView = 'main';
       editingFile = null;
+      await window.hundun?.host?.setEditing?.(false);
       if (typeof resetMdEditor === 'function') resetMdEditor();
       updateUI();
     };

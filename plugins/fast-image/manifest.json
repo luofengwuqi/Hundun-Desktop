@@ -11,5 +11,24 @@
     "width": 800,
     "height": 540
   },
-  "permissions": ["storage"]
+  "permissions": ["storage"],
+  "sync": {
+    "paths": ["file/", "edits/", "assets/"],
+    "ignore": [
+      ".trash/",
+      "file/.trash/",
+      "file/.order.json",
+      "recent.json",
+      "file/.fast-image-*.tmp",
+      "**/.fast-image-*.tmp",
+      ".fast-image-*.tmp",
+      "edits/*-recovery-*"
+    ],
+    "documents": {
+      "library": "file/",
+      "edits": "edits/",
+      "assets": "assets/",
+      "extensions": ["pdf", "jpg", "jpeg", "png"]
+    }
+  }
 }

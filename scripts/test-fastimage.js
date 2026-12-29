@@ -2383,7 +2383,7 @@ async function verifyPdfDualVersion(manager, root, chooseFile) {
     if (state.workspaceId === marker[1].toLowerCase()) workspaceState = state
   }
   assert.ok(workspaceState)
-  assert.equal(workspaceState.path, await fs.realpath(renamedPdf))
+  assert.equal(workspaceState.path, 'file/dual-renamed.pdf')
   await openCard('dual-renamed.pdf')
   await until('renamed PDF reconnects layered workspace', async () => isRed(await pixelAt(80, 40, 0)))
   await key('z', { ctrlKey: true })
@@ -2453,6 +2453,40 @@ async function verifyScannedPdf(manager, libraryDir) {
   console.log('PASS shared JPEGs render on multiple pages of a scanned PDF')
 }
 
+async function verifySyncPreparation(manager, libraryDir, image) {
+  const filename = 'sync-prepare.png'
+  const file = path.join(libraryDir, filename)
+  await fs.writeFile(file, image)
+  const window = await manager.startPlugin('fast-image')
+  window.webContents.setBackgroundThrottling(false)
+  const evaluate = code => window.webContents.executeJavaScript(code, true)
+  const selector = JSON.stringify(`[data-file-name="${filename}"]`)
+  await until('sync fixture is listed', () => evaluate(`!!document.querySelector(${selector})`))
+  await evaluate(`document.querySelector(${selector}).click()`)
+  await until('sync fixture is open', () => evaluate('document.querySelector(".page canvas")?.width > 1'))
+  assert.deepEqual(manager.getEditingPlugins(), ['fast-image'])
+  await evaluate(editScript([['pointerdown', 30, 30], ['pointermove', 80, 80], ['pointerup', 80, 80]]))
+  manager.syncInProgress = true
+  try {
+    assert.deepEqual(await manager.preparePluginsForSync(), { ok: true, prepared: ['fast-image'] })
+    assert.ok(await evaluate('document.querySelector("#editor").hidden'))
+    assert.notDeepEqual(await fs.readFile(file), image)
+    assert.equal(await evaluate('window.hundun.host.setEditing(true)'), false)
+  } finally {
+    manager.syncInProgress = false
+  }
+  assert.equal(await evaluate('window.hundun.host.setEditing(true)'), true)
+  await evaluate(`(() => { require('electron').ipcRenderer.removeAllListeners('plugin:sync-prepare') })()`)
+  const timedOut = await manager.preparePluginsForSync(1000)
+  assert.equal(timedOut.ok, false)
+  assert.equal(timedOut.code, 'PLUGIN_BUSY')
+  assert.deepEqual(manager.getEditingPlugins(), ['fast-image'])
+  window.close()
+  await until('sync fixture window closes', () => window.isDestroyed())
+  await fs.unlink(file)
+  console.log('PASS sync preparation saves and closes the editor, rejects reopening during sync, and blocks on timeout')
+}
+
 let scratch
 fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   scratch = root
@@ -2515,6 +2549,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   await until('native close completes after save', () => window.isDestroyed())
   assert.notDeepEqual(await fs.readFile(libraryPdf), pdfBeforeClose)
   console.log('PASS native window close commits and saves the active text box')
+  await verifySyncPreparation(manager, libraryDir, image)
   await verifyScannedPdf(manager, libraryDir)
   picked = path.join(root, 'crash.png')
   const crashImage = png(0xff000000)

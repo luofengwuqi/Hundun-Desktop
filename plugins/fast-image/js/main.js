@@ -451,6 +451,7 @@
     let file
     let documentModel
     try {
+      if (host.host.setEditing && !(await host.host.setEditing(true))) return
       file = await call('open', filePath)
       documentModel = new window.FastImageModel.ImageDocument(file, {
         getAsset: id => call('assetRead', id)
@@ -474,7 +475,10 @@
       opening = false
       setBusy(false)
       homeStatus.textContent = ''
-      if (!editor.document) renderFiles()
+      if (!editor.document) {
+        await host.host.setEditing?.(false)
+        renderFiles()
+      }
       if (pendingClose) {
         const { nativeClose } = pendingClose
         pendingClose = null
@@ -489,6 +493,7 @@
       return
     }
     if (editor.document && !(await editor.close())) return
+    await host.host.setEditing?.(false)
     home.hidden = false
     homeFooter.hidden = false
     editorView.hidden = true
@@ -1008,6 +1013,17 @@
     applyTheme(hostTheme)
   })
   host.fastImage.onCloseRequest(() => leaveEditor(true, true))
+  if (host.host.onSyncPrepare) {
+    host.host.onSyncPrepare(async () => {
+      if (opening || importing) return { ok: false, message: text('opening') }
+      if (editor.document) await leaveEditor(false, false)
+      if (editor.document) return { ok: false, message: text('closeRecovery') }
+      return { ok: true }
+    })
+  }
+  host.host.onSyncRefresh?.(() => {
+    if (!editor.document && !opening && !importing) refreshLibrary()
+  })
   renderFiles()
   refreshLibrary()
 })()

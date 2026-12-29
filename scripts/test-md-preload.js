@@ -33,6 +33,7 @@ const api = {
   writeFile: async (p, c) => {
     fss.mkdirSync(path.dirname(abs(p)), { recursive: true });
     fss.writeFileSync(abs(p), c, 'utf8');
+    return true;
   },
   deleteFile: async (p) => { fss.rmSync(abs(p), { recursive: true, force: true }); },
   mkdir: async (p) => { fss.mkdirSync(abs(p), { recursive: true }); },
@@ -54,6 +55,8 @@ window.hundun = {
     returnToParent: async () => {},
     getTheme: async () => 'dark',
     onThemeChange: () => {},
+    setEditing: async () => true,
+    onSyncPrepare: (callback) => { window.runSyncPrepare = callback; },
     playSound: async () => {},
     notify: async () => {},
   },

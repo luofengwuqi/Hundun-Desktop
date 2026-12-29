@@ -2,6 +2,7 @@ const fs = require('node:fs/promises')
 const { constants } = require('node:fs')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
+const { fastImageEditKey, legacyEditKey } = require('./fast-image-paths')
 
 const extensions = { pdf: 'pdf', jpg: 'jpeg', jpeg: 'jpeg', png: 'png' }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
@@ -219,10 +220,14 @@ class FastImageService {
   }
 
   async relocateEditState(oldPath, newPath) {
-    const oldKey = digest(oldPath)
-    const newKey = digest(newPath)
-    if (oldKey === newKey) return
     const editsRoot = path.join(this.root, 'edits')
+    const oldKey = await this.existingEditKey(oldPath)
+    if (!oldKey) return
+    const newKey = fastImageEditKey(this.root, newPath)
+    if (oldKey === newKey) {
+      await this.updateStatePath(path.join(editsRoot, newKey), newPath)
+      return
+    }
     const oldDir = path.join(editsRoot, oldKey)
     const newDir = path.join(editsRoot, newKey)
     try {
@@ -236,18 +241,61 @@ class FastImageService {
     }
   }
 
+  async existingEditKey(filePath) {
+    const editsRoot = path.join(this.root, 'edits')
+    const portable = fastImageEditKey(this.root, filePath)
+    if (await exists(path.join(editsRoot, portable))) return portable
+    const legacy = legacyEditKey(filePath)
+    if (legacy !== portable && await exists(path.join(editsRoot, legacy))) {
+      await fs.mkdir(editsRoot, { recursive: true })
+      await fs.rename(path.join(editsRoot, legacy), path.join(editsRoot, portable))
+      await this.updateStatePath(path.join(editsRoot, portable), filePath)
+      return portable
+    }
+    return null
+  }
+
   async updateStatePath(folder, filePath) {
     const stateFile = path.join(folder, 'state.json')
     const state = await readJSON(stateFile, null).catch(() => null)
-    if (!state || state.path === filePath) return
-    await atomicJSON(stateFile, { ...state, path: filePath })
+    const binding = this.statePathBinding(filePath)
+    if (!state || state.path === binding) return
+    await atomicJSON(stateFile, { ...state, path: binding })
+  }
+
+  statePathBinding(filePath) {
+    const relative = path.relative(this.root, filePath)
+    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+      ? relative.split(path.sep).join('/')
+      : filePath
+  }
+
+  async prepareLibraryForSync() {
+    for (const entry of await this.scanEntries(this.libraryRoot)) {
+      await this.enqueue(entry.path, async () => {
+        for (const candidate of new Set([fastImageEditKey(this.root, entry.path), legacyEditKey(entry.path)])) {
+          const folder = path.join(this.root, 'edits', candidate)
+          for (const target of [folder, path.join(folder, 'state.json')]) {
+            const info = await fs.lstat(target).catch(error => {
+              if (error.code !== 'ENOENT') throw error
+              return null
+            })
+            if (info?.isSymbolicLink()) throw fileError('INVALID_FILE')
+          }
+        }
+        const key = await this.existingEditKey(entry.path)
+        if (key) await this.updateStatePath(path.join(this.root, 'edits', key), entry.path)
+      })
+    }
   }
 
   async removeEditState(filePath) {
-    const dir = path.join(this.root, 'edits', digest(filePath))
-    await fs.rm(dir, { recursive: true, force: true }).catch(error => {
-      console.warn('[FastImage] removeEditState failed:', error.message)
-    })
+    const editsRoot = path.join(this.root, 'edits')
+    for (const key of new Set([fastImageEditKey(this.root, filePath), legacyEditKey(filePath)])) {
+      await fs.rm(path.join(editsRoot, key), { recursive: true, force: true }).catch(error => {
+        console.warn('[FastImage] removeEditState failed:', error.message)
+      })
+    }
   }
 
   async findWorkspaceState(workspaceId) {
@@ -476,8 +524,8 @@ class FastImageService {
       if (!matchesFormat(bytes, format)) throw fileError('INVALID_FILE')
 
       const sourceHash = digest(bytes)
-      const key = digest(source)
       const editsRoot = path.join(this.root, 'edits')
+      const key = await this.existingEditKey(source) || fastImageEditKey(this.root, source)
       let folder = path.join(editsRoot, key)
       let stateFile = path.join(folder, 'state.json')
       let baseFile = path.join(folder, 'original')
@@ -496,7 +544,8 @@ class FastImageService {
         const markerId = workspaceIdFromPdf(bytes)
         if (markerId) {
           const found = await this.findWorkspaceState(markerId)
-          const bound = found?.state?.path
+          const binding = found?.state?.path
+          const bound = typeof binding === 'string' ? path.resolve(this.root, binding) : null
           const boundAlive = typeof bound === 'string' && bound !== source && await exists(bound)
           if (found && found.state.sourceHash === sourceHash && !boundAlive) {
             if (found.dir !== folder) {
@@ -525,8 +574,9 @@ class FastImageService {
           if (!matchesFormat(base, format) || digest(base) !== state.baseHash) throw fileError('RECOVERY_INVALID')
           restored = true
           const workspaceId = state.workspaceId || randomUUID()
-          if (state.workspaceId !== workspaceId || state.path !== source) {
-            state = { ...state, workspaceId, path: source }
+          const binding = this.statePathBinding(source)
+          if (state.workspaceId !== workspaceId || state.path !== binding) {
+            state = { ...state, workspaceId, path: binding }
             await atomicJSON(stateFile, state)
           }
         }
@@ -561,7 +611,7 @@ class FastImageService {
           savedRevision: 0,
           inFlight: null,
           workspaceId,
-          path: source
+          path: this.statePathBinding(source)
         }
       }
       await this.remember(document)
