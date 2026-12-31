@@ -349,6 +349,32 @@ const png2 = Buffer.concat([pngSig, Buffer.from('version-2')])
     imageService.close(1, opened.id)
   })
 
+  await check('FastImage 的 PDF 书签随文档同步，不改 PDF 也不额外上传原件', async () => {
+    const name = 'with-bookmarks.pdf'
+    const file = `plugins/fast-image/file/${name}`
+    const bytes = Buffer.from('%PDF-1.7\nbookmark metadata fixture\n')
+    const localFile = mk(rootA, file, bytes)
+    const root = path.join(rootA, 'plugins', 'fast-image')
+    const local = new FastImageService(root)
+    const document = await local.open(1, localFile)
+    const bookmarks = [{ page: 1, label: '读到这里' }]
+    await assert.rejects(local.setBookmarks(2, document.id, bookmarks), { code: 'DOCUMENT_CLOSED' })
+    await assert.rejects(local.setBookmarks(1, document.id, [...bookmarks, ...bookmarks]), { code: 'INVALID_BOOKMARKS' })
+    await local.setBookmarks(1, document.id, bookmarks)
+    local.close(1, document.id)
+    assert.deepStrictEqual(fs.readFileSync(localFile), bytes)
+    assert.strictEqual((await serviceA.sync()).ok, true)
+    assert.strictEqual((await serviceB.sync()).ok, true)
+    const key = fastImageEditKey(root, localFile)
+    assert.ok(!lsRemote().includes(`plugins/fast-image/edits/${key}/original`))
+    const peer = new FastImageService(path.join(rootB, 'plugins', 'fast-image'))
+    const reopened = await peer.open(2, path.join(rootB, file))
+    assert.deepStrictEqual(reopened.bookmarks, bookmarks)
+    assert.deepStrictEqual(reopened.bytes, bytes)
+    assert.strictEqual(reopened.revision, 0)
+    peer.close(2, reopened.id)
+  })
+
   await check('FastImage 冲突以整份文档为单位，裁决后成品与编辑态一起落盘', async () => {
     const fileA = path.join(rootA, 'plugins/fast-image/file/doc.png')
     const stateA = path.join(rootA, `plugins/fast-image/edits/${editKey}/state.json`)

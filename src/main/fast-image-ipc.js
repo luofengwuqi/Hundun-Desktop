@@ -77,6 +77,7 @@ function registerFastImageIPC({ app, ipcMain, dialog, BrowserWindow, shell, getP
     return folder
   })
   handle('stage', (owner, _sender, id, revision, history) => service.stage(owner, id, revision, history))
+  handle('bookmarks', (owner, _sender, id, entries) => service.setBookmarks(owner, id, entries))
   handle('write', (owner, _sender, id, revision, bytes, live) => service.write(owner, id, revision, bytes, live))
   handle('asset-add', (_owner, _sender, bytes) => service.addAsset(bytes))
   handle('asset-read', (_owner, _sender, id) => service.readAsset(id))

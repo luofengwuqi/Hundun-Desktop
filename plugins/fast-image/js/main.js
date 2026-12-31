@@ -487,12 +487,12 @@
     }
   }
 
-  async function leaveEditor(closeWindow, nativeClose = false) {
+  async function leaveEditor(closeWindow, nativeClose = false, { allowRecovery = true } = {}) {
     if (opening) {
       if (closeWindow) pendingClose = { nativeClose: nativeClose || Boolean(pendingClose?.nativeClose) }
       return
     }
-    if (editor.document && !(await editor.close())) return
+    if (editor.document && (confirmDialog.open || !(await editor.close({ allowRecovery })))) return
     await host.host.setEditing?.(false)
     home.hidden = false
     homeFooter.hidden = false
@@ -1016,8 +1016,8 @@
   if (host.host.onSyncPrepare) {
     host.host.onSyncPrepare(async () => {
       if (opening || importing) return { ok: false, message: text('opening') }
-      if (editor.document) await leaveEditor(false, false)
-      if (editor.document) return { ok: false, message: text('closeRecovery') }
+      if (editor.document) await leaveEditor(false, false, { allowRecovery: false })
+      if (editor.document) return { ok: false, message: text('syncSaveFailed') }
       return { ok: true }
     })
   }

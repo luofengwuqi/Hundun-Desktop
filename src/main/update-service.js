@@ -50,7 +50,6 @@ const GITEE_FEED = {
 
 // 单次请求超时 (毫秒)
 const TIMEOUT_MS = 10000
-const MILESTONE_BASELINES = { '1.0': '2026.4.10' }
 
 function isAllowedFeedUrl (url) {
   try {
@@ -61,26 +60,19 @@ function isAllowedFeedUrl (url) {
   }
 }
 
-// 三段版本或两段年度标尺；非法版本（含 prerelease 后缀）返回 null
 function parseVersion (text) {
   const version = String(text || '').trim().replace(/^v/, '')
-  if (!/^\d+\.\d+\.\d+$|^[1-9]\d*\.0$/.test(version)) return null
+  if (!/^[1-9]\d{3}\.[1-4]\.[1-9]\d*$/.test(version)) return null
   const parts = version.split('.').map(Number)
   return parts.every(Number.isSafeInteger) ? parts : null
 }
 
-function getMilestoneVersion (parts) {
-  const version = parts.slice(0, 2).join('.')
-  if (parts.length === 2 || (parts[2] === 0 && Object.hasOwn(MILESTONE_BASELINES, version))) return version
-  return ''
-}
-
-// a > b -> 1; a < b -> -1; 相等 -> 0; 非法或不同版本格式 -> null
+// a > b -> 1; a < b -> -1; 相等 -> 0; 非法 -> null
 // 注意三段都是数字比较 (2026.4.10 > 2026.4.9), 不是字符串比较
 function compareVersions (a, b) {
   const va = parseVersion(a)
   const vb = parseVersion(b)
-  if (!va || !vb || va.length !== vb.length) return null
+  if (!va || !vb) return null
   for (let i = 0; i < va.length; i++) {
     if (va[i] !== vb[i]) return va[i] > vb[i] ? 1 : -1
   }
@@ -140,9 +132,9 @@ function collectAssetCandidates (json, kind, feed) {
 // feed 可选: 传入 Gitee feed 时适配其字段差异 (无 html_url → 按 owner/repo/tag 拼;
 //          无 published_at → 退用 created_at)
 function extractReleaseInfo (json, platform, feed) {
-  if (!json || typeof json !== 'object' || json.draft) return null
+  if (!json || typeof json !== 'object' || json.draft || json.prerelease) return null
   const parsed = parseVersion(json.tag_name)
-  if (!parsed || (json.prerelease && !getMilestoneVersion(parsed))) return null
+  if (!parsed) return null
   const asset = pickAsset(json.assets, platform)
   const tagName = String(json.tag_name)
   let htmlUrl = typeof json.html_url === 'string' ? json.html_url : ''
@@ -216,13 +208,9 @@ async function fetchLatestRelease (feed, platform, fetchImpl) {
   return { ok: true, release: info, feedPage: (feed && feed.page) || UPDATE_FEED.page }
 }
 
-function isMilestoneRelease (release) {
-  return Boolean(getMilestoneVersion(parseVersion(release.version)))
-}
-
 async function fetchLatestRegularRelease (feed, platform, fetchImpl) {
   const latest = await fetchLatestRelease(feed, platform, fetchImpl)
-  if (!latest.ok || !isMilestoneRelease(latest.release) || !feed.listApi) return latest
+  if (latest.reason !== 'bad-payload' || !feed.listApi) return latest
 
   const listed = await fetchReleaseJson({ api: feed.listApi }, fetchImpl)
   if (!listed.ok) return listed
@@ -230,19 +218,17 @@ async function fetchLatestRegularRelease (feed, platform, fetchImpl) {
   let best = null
   for (const json of listed.json) {
     const release = extractReleaseInfo(json, platform, feed)
-    if (!release || isMilestoneRelease(release)) continue
+    if (!release) continue
     if (!best || compareVersions(release.version, best.version) === 1) best = release
   }
-  return best ? { ...latest, release: best } : latest
+  return best ? { ok: true, release: best, feedPage: feed.page || UPDATE_FEED.page } : latest
 }
 
 // 一次完整检查: 当前版本 vs 最新版本。
 // 决策73: 主源 (默认 GitHub) 失败时退回 Gitee 备用源 —— 国内网络下 GitHub 不可达
 //         也能靠 Gitee 的 tag_name 判定「是否有新版本」。
 async function checkForUpdate (currentVersion, platform, feed, fetchImpl) {
-  const cur = parseVersion(currentVersion)
-  const milestone = cur && getMilestoneVersion(cur)
-  const baseline = milestone ? MILESTONE_BASELINES[milestone] : cur && cur.join('.')
+  const baseline = parseVersion(currentVersion)?.join('.')
   if (!baseline) return { ok: false, reason: 'bad-current-version', currentVersion: String(currentVersion || '') }
   const primary = feed || UPDATE_FEED
   const feeds = primary === GITEE_FEED ? [primary] : [primary, GITEE_FEED]
@@ -251,18 +237,16 @@ async function checkForUpdate (currentVersion, platform, feed, fetchImpl) {
   const results = await Promise.all(feeds.map(f => fetchLatestRegularRelease(f, platform, fetchImpl)))
   const usable = results.map((r, i) => ({ r, feed: feeds[i] })).filter(x => x.r.ok)
   if (!usable.length) return results[0]
-  const regular = usable.filter(x => !isMilestoneRelease(x.r.release))
-  let best = regular[0]
-  for (const cand of regular.slice(1)) {
+  let best = usable[0]
+  for (const cand of usable.slice(1)) {
     if (compareVersions(cand.r.release.version, best.r.release.version) === 1) best = cand
   }
-  const selected = best || usable[0]
   return {
     ok: true,
-    hasUpdate: Boolean(best) && compareVersions(best.r.release.version, baseline) === 1,
-    currentVersion: milestone || baseline,
-    latest: selected.r.release,
-    feedPage: selected.r.feedPage,
+    hasUpdate: compareVersions(best.r.release.version, baseline) === 1,
+    currentVersion: baseline,
+    latest: best.r.release,
+    feedPage: best.r.feedPage,
     usedFallback: !results[0].ok,
     feeds: usable.map(x => x.feed.type)
   }
@@ -275,7 +259,7 @@ async function checkForUpdate (currentVersion, platform, feed, fetchImpl) {
 // 同一 URL 只留一次。
 async function resolveDownloadSources (targetVersion, kind, feeds, fetchImpl) {
   const target = parseVersion(targetVersion)
-  if (!target || getMilestoneVersion(target)) {
+  if (!target) {
     return { ok: false, reason: 'bad-target-version', targetVersion: String(targetVersion || '') }
   }
   if (!ASSET_SUFFIX[kind]) return { ok: false, reason: 'bad-target-kind', kind }
@@ -290,8 +274,8 @@ async function resolveDownloadSources (targetVersion, kind, feeds, fetchImpl) {
       errors.push({ feed: (feed && feed.type) || 'unknown', reason: res.reason })
       continue
     }
-    const parsed = parseVersion(res.json && res.json.tag_name)
-    if (!parsed || parsed.join('.') !== target.join('.')) {
+    const release = extractReleaseInfo(res.json, KIND_PLATFORM[kind], feed)
+    if (!release || release.version !== target.join('.')) {
       errors.push({ feed: (feed && feed.type) || 'unknown', reason: 'version-mismatch' })
       continue
     }

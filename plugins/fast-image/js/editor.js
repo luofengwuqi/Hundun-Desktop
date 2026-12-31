@@ -7,7 +7,7 @@
   const preferencesKey = 'editorSettings'
   const preferencesVersion = 2
   const legacyPaletteKey = 'palette'
-  const regions = ['image', 'tools', 'thickness', 'palette']
+  const regions = ['image', 'tools', 'thickness', 'palette', 'bookmarks']
   const paletteSize = 16
   const rotationSnap = 15
   const colorValues = {
@@ -184,7 +184,15 @@
       })
       this.selectionElement.appendChild(this.rotationHandle)
       this.insertingImages = false
+      this.bookmarks = new window.FastImageBookmarks(this)
       this.buildControls()
+      const layoutObserver = new ResizeObserver(() => {
+        this.updateDrawers()
+        this.bookmarks.layout()
+      })
+      layoutObserver.observe(this.toolDrawer.parentElement)
+      layoutObserver.observe(this.paletteElement.parentElement)
+      layoutObserver.observe(this.viewport)
     }
 
     get currentState() {
@@ -238,6 +246,7 @@
         this.paletteElement.appendChild(button)
         return button
       })
+      this.layoutTools()
       this.toolsToggle.addEventListener('mousedown', event => event.preventDefault())
       this.toolsToggle.addEventListener('click', () => this.toggleDrawer('tools'))
       this.paletteToggle.addEventListener('mousedown', event => event.preventDefault())
@@ -460,16 +469,39 @@
 
     layoutTools() {
       for (const tool of this.toolOrder) this.toolDrawer.appendChild(this.toolButtons[tools.indexOf(tool)])
+      this.toolDrawer.appendChild(this.bookmarks.addButton)
+      this.updateDrawers()
+    }
+
+    drawerColumns(drawer) {
+      return Math.max(1, getComputedStyle(drawer).gridTemplateColumns.split(' ').filter(track => parseFloat(track) > 0).length)
+    }
+
+    updateDrawers() {
+      for (const drawer of [this.toolDrawer, this.paletteElement]) {
+        if (!drawer.clientWidth) continue
+        const columns = this.drawerColumns(drawer)
+        const items = [...drawer.children].filter(button => !button.hidden)
+        items.forEach((button, index) => button.classList.toggle('drawer-overflow', index >= columns))
+      }
     }
 
     moveDrawerItem(dx, dy, reorder) {
       const isTool = this.region === 'tools'
       const items = isTool ? this.toolOrder : this.palette
-      const current = isTool ? items.indexOf(tools[this.tool]) : this.color
-      const column = model.clamp(current % 4 + dx, 0, 3)
-      const row = model.clamp(Math.floor(current / 4) + dy, 0, Math.ceil(items.length / 4) - 1)
-      const next = row * 4 + column
-      if (next === current || next >= items.length) return
+      const bookmark = isTool && this.bookmarks.enabled && !reorder
+      const current = bookmark && document.activeElement === this.bookmarks.addButton
+        ? items.length : isTool ? items.indexOf(tools[this.tool]) : this.color
+      const length = items.length + Number(bookmark)
+      const columns = this.drawerColumns(isTool ? this.toolDrawer : this.paletteElement)
+      const column = model.clamp(current % columns + dx, 0, columns - 1)
+      const row = model.clamp(Math.floor(current / columns) + dy, 0, Math.ceil(length / columns) - 1)
+      const next = row * columns + column
+      if (next === current || next >= length) return
+      if (bookmark && next === items.length) {
+        this.bookmarks.addButton.focus({ preventScroll: true })
+        return
+      }
       if (reorder) {
         const selected = items[current]
         items[current] = items[next]
@@ -484,6 +516,7 @@
         this.savePreferences()
       } else if (isTool) {
         this.chooseTool(tools.indexOf(items[next]))
+        if (document.activeElement === this.bookmarks.addButton) this.setFocus('tools')
       } else {
         this.chooseColor(next)
       }
@@ -515,16 +548,18 @@
       if (this.textBox && region === 'palette') return
       if (region === 'image') this.finishHeight()
       this.region = region
-      const elements = [this.viewport, this.toolRegion, this.thicknessRegion, this.paletteRegion]
+      const elements = [this.viewport, this.toolRegion, this.thicknessRegion, this.paletteRegion, this.bookmarks.panel]
       elements.forEach((element, index) => element.classList.toggle('region-active', regions[index] === region))
       this.toolDrawer.classList.toggle('expanded', region === 'tools')
       this.toolsToggle.setAttribute('aria-expanded', region === 'tools')
       this.setPaletteExpanded(region === 'palette')
+      this.bookmarks.setFocused(region === 'bookmarks')
       if (focus) {
         const target = region === 'thickness'
           ? this.heightControl.hidden ? this.thicknessSlider : this.heightSlider
           : elements[regions.indexOf(region)]
-        if (target) target.focus({ preventScroll: true })
+        if (region === 'bookmarks') this.bookmarks.focus()
+        else if (target) target.focus({ preventScroll: true })
       }
       this.updateHint()
     }
@@ -535,8 +570,10 @@
     }
 
     cycleFocus(direction) {
-      const available = regions.filter(region =>
-        region !== 'thickness' || !this.thicknessControl.hidden || !this.heightControl.hidden)
+      const available = regions.filter(region => {
+        if (region === 'bookmarks') return this.bookmarks.enabled
+        return region !== 'thickness' || !this.thicknessControl.hidden || !this.heightControl.hidden
+      })
       const current = Math.max(0, available.indexOf(this.region))
       this.setFocus(available[(current + direction + available.length) % available.length])
     }
@@ -548,6 +585,7 @@
       else if (!this.thicknessControl.hidden &&
         (this.region === 'thickness' || document.activeElement === this.thicknessSlider)) key = 'thicknessKeys'
       else if (this.region === 'palette') key = 'paletteKeys'
+      else if (this.region === 'bookmarks') key = 'bookmarkKeys'
       else if (tools[this.tool] === 'pixels' && this.document?.file.format === 'pdf') key = 'pixelPdf'
       else if (this.region === 'tools') key = 'toolKeys'
       this.hint.textContent = text(key)
@@ -561,11 +599,11 @@
       this.savedRevision = file.savedRevision
       this.focusedPage = null
       this.heightSession = null
-      this.closeWithRecovery = null
       this.staging = { revision: this.revision, promise: Promise.resolve(this.revision) }
       document.getElementById('documentName').textContent = file.name
       document.getElementById('documentName').title = file.path
       this.saveStatus.classList.remove('failed')
+      this.saveStatus.removeAttribute('title')
       this.saveStatus.textContent = text(this.savedRevision ? 'saved' : 'ready')
       this.viewport.scrollTo(0, 0)
       if (this.paintFrame) {
@@ -575,6 +613,8 @@
       this.paintQueue = new Set()
       this.holder.replaceChildren()
       this.slots = documentModel.pages.map((page, index) => this.createPage(page, index))
+      this.bookmarks.open(file)
+      this.updateDrawers()
       const widest = documentModel.pages.reduce((width, page) => Math.max(width, page.width), 1)
       this.fitScale = Math.min(1, Math.max(1, this.viewport.clientWidth - 26) / widest)
       this.scale = this.fitScale
@@ -634,10 +674,12 @@
 
     updatePageLayout() {
       const layout = model.pageLayout(this.document.pages, this.history)
+      this.widestVisiblePage = 0
       for (const [index, slot] of this.slots.entries()) {
         const page = layout[index]
         slot.page.height = page.height
         slot.element.hidden = page.deleted
+        if (!page.deleted) this.widestVisiblePage = Math.max(this.widestVisiblePage, slot.page.width)
       }
       if (this.focusedPage === null || this.slots[this.focusedPage].element.hidden) {
         const current = this.focusedPage ?? 0
@@ -645,6 +687,7 @@
         this.focusPage(next < 0 ? this.slots.findLastIndex(slot => !slot.element.hidden) : next)
       }
       this.applyScale()
+      this.bookmarks.render()
       this.updateHeight()
     }
 
@@ -783,6 +826,7 @@
 
     applyScale() {
       for (const slot of this.slots) this.sizePage(slot)
+      this.bookmarks.layout()
       document.getElementById('zoomLevel').textContent = `${Math.round(this.scale * 100)}%`
       this.showSelection()
       this.layoutText()
@@ -1655,6 +1699,7 @@
 
     scheduleSave(live = false) {
       this.saveStatus.classList.remove('failed')
+      this.saveStatus.removeAttribute('title')
       this.saveStatus.textContent = text('saving')
       if (live && this.saveTimer) return
       clearTimeout(this.saveTimer)
@@ -1687,16 +1732,25 @@
           this.savedRevision = result.savedRevision
         }
         this.saveStatus.classList.remove('failed')
+        this.saveStatus.removeAttribute('title')
         this.saveStatus.textContent = text(this.savedRevision ? 'saved' : 'ready')
       })().finally(() => { this.saving = null })
       return await this.saving
     }
 
-    showSaveError(error) {
-      const label = error.code === 'SOURCE_CHANGED' ? 'sourceChanged' : 'saveFailed'
+    showSaveError(error, recoveryFailed = false) {
+      const code = [error?.code, error?.message].find(value =>
+        typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(value)) || 'IO_ERROR'
+      let label = 'saveFailed'
+      if (recoveryFailed) label = 'recoveryWriteFailed'
+      else if (code === 'SOURCE_CHANGED') label = 'sourceChanged'
+      else if (['EACCES', 'EPERM', 'EBUSY'].includes(code)) label = 'fileWriteBlocked'
+      else if (code === 'ENOSPC') label = 'diskFull'
       this.saveStatus.classList.add('failed')
       this.saveStatus.textContent = text(label)
+      this.saveStatus.title = `${text(label)} (${code})`
       this.report(error, label)
+      return this.saveStatus.title
     }
 
     async saveManually() {
@@ -1704,35 +1758,47 @@
       this.finishText(true)
       this.setFocus('image')
       try {
-        await this.flush()
+        while (this.savedRevision < this.revision) await this.flush()
       } catch (error) {
         this.showSaveError(error)
       }
     }
 
-    async close() {
+    async close({ allowRecovery = true } = {}) {
       if (this.closing) return false
       this.closing = true
       try {
+        await this.bookmarks.pending
         this.finishText(true)
         this.finishHeight()
         this.cancelGesture()
-        if (this.closeWithRecovery !== this.revision) await this.flush()
+        try {
+          while (this.savedRevision < this.revision) await this.flush()
+        } catch (error) {
+          const revision = this.revision
+          const recorded = this.staging.revision === revision &&
+            await this.staging.promise.then(() => true, () => false)
+          const reason = this.showSaveError(error, !recorded)
+          if (!allowRecovery || !recorded || this.revision !== revision || this.savedRevision >= revision) return false
+          const confirmed = await this.askConfirm(
+            text('closeRecoveryTitle'),
+            `${reason}\n${text('closeRecovery')}`,
+            text('closeRecoveryConfirm')
+          )
+          if (!confirmed || this.revision !== revision) return false
+        }
         await this.call('close', this.document.file.id)
         this.observer.disconnect()
         this.clearSelection()
         const documentModel = this.document
         this.document = null
+        this.bookmarks.reset()
         this.slots = []
         this.holder.replaceChildren()
         await documentModel.dispose().catch(error => console.warn('[FastImage]', error))
         return true
       } catch (error) {
         this.showSaveError(error)
-        if (this.savedRevision < this.revision && await this.staging.promise.then(() => true, () => false)) {
-          this.closeWithRecovery = this.revision
-          this.report(null, 'closeRecovery')
-        }
         return false
       } finally {
         this.closing = false
@@ -2009,7 +2075,7 @@
     }
 
     keydown(event) {
-      if (!this.document || this.colorDialog.open || this.confirmingPage || this.closing) return
+      if (!this.document || this.colorDialog.open || this.bookmarks.dialog.open || this.confirmingPage || this.closing) return
       const key = event.key.toLowerCase()
       const ctrl = event.ctrlKey || event.metaKey
       if (ctrl && key === 'tab') {
@@ -2042,13 +2108,30 @@
       }
       if (key === 'escape') {
         event.preventDefault()
-        if (this.gesture) this.cancelGesture()
+        if (this.region === 'bookmarks') this.setFocus('image')
+        else if (this.gesture) this.cancelGesture()
         else if (this.selection) this.clearSelection()
         else if (this.region !== 'image') this.setFocus('image')
         else this.back()
         return
       }
       if (ctrl || event.altKey) return
+      if (this.region === 'bookmarks') {
+        const { bookmarks } = this
+        if (key === 'arrowup') bookmarks.move(-1)
+        else if (key === 'arrowdown') bookmarks.move(1)
+        else if (key === 'enter') bookmarks.jump()
+        else if (key === 'm') bookmarks.rename()
+        else if (key === 'delete') bookmarks.remove(bookmarks.selected)
+        else return
+        event.preventDefault()
+        return
+      }
+      if (key === 'enter' && document.activeElement === this.bookmarks.addButton) {
+        event.preventDefault()
+        this.bookmarks.add()
+        return
+      }
       if (key === 'delete' || key === 'backspace') {
         if (this.deleteSelection()) event.preventDefault()
         return
@@ -2095,7 +2178,8 @@
     }
 
     wheel(event) {
-      if (!this.document || this.colorDialog.open || !(event.ctrlKey || event.metaKey)) return
+      if (!this.document || this.colorDialog.open || this.bookmarks.dialog.open ||
+          this.bookmarks.panel.contains(event.target) || !(event.ctrlKey || event.metaKey)) return
       event.preventDefault()
       if (!event.deltaY) return
       const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15

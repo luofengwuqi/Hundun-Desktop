@@ -73,6 +73,8 @@ class PluginManager {
 
     // 外部文件授权 (决策80): 插件窗口 → 该窗口被允许原位读写的文件绝对路径
     this.openFileAuth = new Map() // BrowserWindow -> Set<absolutePath>
+    // 系统「打开方式」的独立文档窗口: 不占用普通插件槽位, 与主会话/镜像并行
+    this.standaloneFileWindows = new Map() // BrowserWindow -> { pluginId, filePath }
 
     // 默认会话 = 主会话 (兼容 test-window-lifecycle 等直接 new PluginManager(mainWin) 的用法)
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -350,6 +352,8 @@ class PluginManager {
     })
 
     ipcMain.handle('plugin:setEditing', (event, active) => {
+      const senderWindow = BrowserWindow.fromWebContents(event.sender)
+      if (this.standaloneFileWindows.has(senderWindow)) return true
       const pluginId = this._getWindowPluginId(event.sender)
       if (!pluginId) return false
       if (active && this.syncInProgress) return false
@@ -376,6 +380,11 @@ class PluginManager {
     // 插件 -> 主进程：关闭窗口 (返回母程序, 带过渡动画)
     ipcMain.handle('plugin:close', async (event, pluginId) => {
       try {
+        const senderWindow = BrowserWindow.fromWebContents(event.sender)
+        if (this.standaloneFileWindows.has(senderWindow)) {
+          senderWindow.close()
+          return { success: true }
+        }
         await this.closePlugin(pluginId)
         return { success: true }
       } catch (error) {
@@ -387,6 +396,11 @@ class PluginManager {
     // 最小化后该会话将没有可见窗口 → 由 minimizePlugin 负责恢复母程序
     ipcMain.handle('plugin:minimize', async (event, pluginId) => {
       try {
+        const senderWindow = BrowserWindow.fromWebContents(event.sender)
+        if (this.standaloneFileWindows.has(senderWindow)) {
+          senderWindow.minimize()
+          return { success: true }
+        }
         const ok = this.minimizePlugin(pluginId)
         return { success: !!ok }
       } catch (error) {
@@ -397,6 +411,12 @@ class PluginManager {
     // 插件 -> 主进程：最大化/还原窗口
     ipcMain.handle('plugin:maximize', async (event, pluginId) => {
       try {
+        const senderWindow = BrowserWindow.fromWebContents(event.sender)
+        if (this.standaloneFileWindows.has(senderWindow)) {
+          if (senderWindow.isMaximized()) senderWindow.unmaximize()
+          else senderWindow.maximize()
+          return { success: true }
+        }
         this.maximizePlugin(pluginId)
         return { success: true }
       } catch (error) {
@@ -406,6 +426,11 @@ class PluginManager {
 
     // 插件 -> 主进程：返回母程序 (带过渡动画)
     ipcMain.handle('plugin:returnToParent', async (event) => {
+      const senderWindow = BrowserWindow.fromWebContents(event.sender)
+      if (this.standaloneFileWindows.has(senderWindow)) {
+        senderWindow.close()
+        return true
+      }
       const pluginId = this._getWindowPluginId(event.sender)
       if (pluginId) {
         await this.returnToParent(pluginId)
@@ -451,6 +476,11 @@ class PluginManager {
     })
 
     ipcMain.handle('plugin:openFile.exit', async (event) => {
+      const senderWindow = BrowserWindow.fromWebContents(event.sender)
+      if (this.standaloneFileWindows.has(senderWindow)) {
+        senderWindow.close()
+        return true
+      }
       const pluginId = this._getWindowPluginId(event.sender)
       if (!pluginId) return false
       await this.closePlugin(pluginId)
@@ -488,6 +518,11 @@ class PluginManager {
     for (const [pluginId, win] of this.windows) {
       if (win.webContents === webContents) {
         return pluginId
+      }
+    }
+    for (const [win, meta] of this.standaloneFileWindows) {
+      if (win && !win.isDestroyed() && win.webContents === webContents) {
+        return meta.pluginId
       }
     }
     return null
@@ -706,7 +741,8 @@ class PluginManager {
    * @returns {BrowserWindow} 插件窗口
    */
   async startPlugin(pluginId, options = {}, session = null) {
-    const targetSession = session || this.primarySession
+    const standaloneFile = Boolean(options && options.standaloneFile)
+    const targetSession = standaloneFile ? null : (session || this.primarySession)
     // 决策77/80: 系统「打开方式」带来的文件 (绝对路径, 原位打开)。
     // 新建窗口 → 走 additionalArguments (插件在自己的 init 里同步读到, 不存在事件时序竞争);
     // 复用已在运行的窗口 → 走 'plugin:open-file' 事件 (它早就过了启动期)。
@@ -717,17 +753,19 @@ class PluginManager {
     // ========== 镜像互斥归属校验 (决策45 / 65) ==========
     // 该插件已被其他会话「真正占用」(可见或最小化) → 拒绝启动, 错误回到渲染进程弹提示
     // 若对方只是返回母程序后留下的隐藏实例 → 回收它, 本次启动照常进行
-    const owner = this.pluginOwner.get(pluginId)
-    if (owner && owner !== targetSession && this.windows.has(pluginId)) {
-      if (this.isPluginHeld(pluginId)) {
-        const msg = `插件 "${pluginId}" 正在另一个窗口中运行`
-        console.warn(`[PluginManager] ${msg} (owner=${owner.label}, request=${targetSession ? targetSession.label : 'none'})`)
-        this._emit('plugin-error', { pluginId, error: msg })
-        throw new Error(msg)
+    if (!standaloneFile) {
+      const owner = this.pluginOwner.get(pluginId)
+      if (owner && owner !== targetSession && this.windows.has(pluginId)) {
+        if (this.isPluginHeld(pluginId)) {
+          const msg = `插件 "${pluginId}" 正在另一个窗口中运行`
+          console.warn(`[PluginManager] ${msg} (owner=${owner.label}, request=${targetSession ? targetSession.label : 'none'})`)
+          this._emit('plugin-error', { pluginId, error: msg })
+          throw new Error(msg)
+        }
+        console.log(`[PluginManager] Reclaiming hidden instance: ${pluginId} (owner=${owner.label})`)
+        this._discardHiddenInstance(pluginId, owner)
+        this._broadcastPluginState()
       }
-      console.log(`[PluginManager] Reclaiming hidden instance: ${pluginId} (owner=${owner.label})`)
-      this._discardHiddenInstance(pluginId, owner)
-      this._broadcastPluginState()
     }
 
     // 同会话内的隐藏实例无需回收: 下面「已在运行」分支会直接 show 回来
@@ -747,7 +785,7 @@ class PluginManager {
     }
 
       // 如果已经在运行，返回现有窗口
-      if (plugin.state === PluginState.RUNNING && this.windows.has(pluginId)) {
+      if (!standaloneFile && plugin.state === PluginState.RUNNING && this.windows.has(pluginId)) {
         const existingWindow = this.windows.get(pluginId)
         // 切换回已停放的插件窗口时也主动下发母程序当前主题 (避免显示上一轮的旧主题)
         this._sendPluginTheme(existingWindow, theme)
@@ -774,7 +812,7 @@ class PluginManager {
       }
 
     // 如果已暂停，恢复
-    if (plugin.state === PluginState.SUSPENDED && this.windows.has(pluginId)) {
+    if (!standaloneFile && plugin.state === PluginState.SUSPENDED && this.windows.has(pluginId)) {
       const suspendedWindow = this.windows.get(pluginId)
       this._sendPluginTheme(suspendedWindow, theme)
       this.resumePlugin(pluginId, { show: !deferShow })
@@ -790,6 +828,7 @@ class PluginManager {
         ...this.defaultWindowConfig,
         width: plugin.manifest.windowSize?.width || this.defaultWindowConfig.width,
         height: plugin.manifest.windowSize?.height || this.defaultWindowConfig.height,
+        minWidth: pluginId === 'fast-image' ? 420 : this.defaultWindowConfig.minWidth,
         // 页面首帧渲染前 Electron 默认底色是白色 → 闪白 (决策80 补充)。
         // CRT 开机动画期间页面被压成一条亮线, 窗口其余部分会露出这个底色 ——
         // 必须是**纯黑**而不是深灰: 深灰 (#141414) 在屏幕上是一大块灰, 像子程序先「灰屏」
@@ -813,8 +852,6 @@ class PluginManager {
           additionalArguments: extraArguments
         }
       }
-      this._pendingOpenFileAuth = openFilePath || null
-
       console.log(`[PluginManager] Creating window for ${pluginId}:`, {
         width: windowConfig.width,
         height: windowConfig.height,
@@ -824,6 +861,13 @@ class PluginManager {
 
       // 创建插件窗口
       const pluginWindow = new BrowserWindow(windowConfig)
+      pluginWindow.__hundunStandaloneFile = standaloneFile
+      if (standaloneFile) {
+        this.standaloneFileWindows.set(pluginWindow, { pluginId, filePath: openFilePath || null })
+      }
+      if (openFilePath) {
+        this.authorizeOpenFile(pluginWindow, openFilePath)
+      }
       
       // 设置窗口标题
       pluginWindow.setTitle(plugin.manifest.name || pluginId)
@@ -864,7 +908,7 @@ class PluginManager {
       // 子程序重新可见 (任务栏恢复 / show / focus) → 隐藏本会话母程序, 维持会话内互斥
       // (最小化本身不再弹母程序, 见 minimizePlugin 的 2026-12-09 修订)
       const onPluginWindowVisible = () => {
-        if (pluginWindow.isDestroyed()) return
+        if (pluginWindow.isDestroyed() || standaloneFile) return
         // 最小化状态下的 focus/show 抖动一律忽略 (部分窗口管理器在 minimize 前后补发 focus),
         // 否则会误清最小化标记, 把母程序又藏回去 / 误判可见性
         if (pluginWindow.isMinimized()) return
@@ -874,13 +918,22 @@ class PluginManager {
           this._hideMainForPlugin(ownerSession)
         }
       }
-      pluginWindow.on('restore', onPluginWindowVisible)
-      pluginWindow.on('show', onPluginWindowVisible)
-      // focus 兜底: 个别窗口管理器从最小化恢复时只发 focus (事件时序不保证)
-      pluginWindow.on('focus', onPluginWindowVisible)
+      if (!standaloneFile) {
+        pluginWindow.on('restore', onPluginWindowVisible)
+        pluginWindow.on('show', onPluginWindowVisible)
+        // focus 兜底: 个别窗口管理器从最小化恢复时只发 focus (事件时序不保证)
+        pluginWindow.on('focus', onPluginWindowVisible)
+      }
 
       // 窗口关闭事件
       pluginWindow.on('closed', () => {
+        if (standaloneFile) {
+          this.standaloneFileWindows.delete(pluginWindow)
+          this.openFileAuth.delete(pluginWindow)
+          this._emit('standalone-file-closed', { pluginId, filePath: openFilePath || null })
+          console.log(`[PluginManager] Standalone file window closed: ${pluginId}`)
+          return
+        }
         // 本窗口已被回收/被别的会话接管 (windows 里换成了另一个实例) → 不再清理共享状态,
         // 否则会把接手者的新窗口记录一并删掉 (决策65)
         if (this.windows.get(pluginId) && this.windows.get(pluginId) !== pluginWindow) {
@@ -1011,14 +1064,14 @@ class PluginManager {
         this._sendPluginTheme(pluginWindow, theme)
       })
 
+      if (standaloneFile) {
+        console.log(`[PluginManager] Standalone file window started: ${pluginId} (${openFilePath || 'no file'})`)
+        return pluginWindow
+      }
+
       // 存储窗口引用与归属会话
       this.windows.set(pluginId, pluginWindow)
       this.pluginOwner.set(pluginId, targetSession)
-      // 新建窗口带的文件在 preload 解析启动参数时就已可用, 这里补登记授权 (IPC 校验用)
-      if (this._pendingOpenFileAuth) {
-        this.authorizeOpenFile(pluginWindow, this._pendingOpenFileAuth)
-        this._pendingOpenFileAuth = null
-      }
       
       // 更新插件状态
       plugin.state = PluginState.RUNNING
@@ -1033,11 +1086,67 @@ class PluginManager {
       return pluginWindow
     } catch (error) {
       console.error(`[PluginManager] Failed to start plugin ${pluginId}:`, error)
-      plugin.state = PluginState.ERROR
-      plugin.error = error.message
-      this._emit('plugin-error', { pluginId, error: error.message })
+      if (!standaloneFile && plugin) {
+        plugin.state = PluginState.ERROR
+        plugin.error = error.message
+        this._emit('plugin-error', { pluginId, error: error.message })
+      }
       throw error
     }
+  }
+
+  /**
+   * 以独立文档窗口打开系统「打开方式」交来的文件。
+   * 不占用普通插件槽位、不切换主会话, 因此可与正在运行的程序并行。
+   */
+  async openFileWindow(pluginId, filePath, options = {}) {
+    const win = await this.startPlugin(
+      pluginId,
+      { ...options, openFilePath: filePath, standaloneFile: true },
+      null
+    )
+    await this._showStandaloneFileWindow(win)
+    return win
+  }
+
+  _showStandaloneFileWindow(win) {
+    if (!win || win.isDestroyed()) return Promise.resolve()
+    return new Promise((resolve) => {
+      let settled = false
+      let fallbackTimer = null
+      const finish = () => {
+        if (settled) return
+        settled = true
+        if (fallbackTimer) clearTimeout(fallbackTimer)
+        if (win.isDestroyed()) {
+          resolve()
+          return
+        }
+        try {
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+        } catch (_) {}
+        resolve()
+      }
+      fallbackTimer = setTimeout(finish, 5000)
+      win.once('ready-to-show', finish)
+      win.webContents.once('did-finish-load', () => setTimeout(finish, 30))
+      win.once('closed', () => {
+        if (settled) return
+        settled = true
+        if (fallbackTimer) clearTimeout(fallbackTimer)
+        resolve()
+      })
+    })
+  }
+
+  getStandaloneFileWindows() {
+    return [...this.standaloneFileWindows.keys()].filter(win => win && !win.isDestroyed())
+  }
+
+  getStandaloneFileWindowCount() {
+    return this.getStandaloneFileWindows().length
   }
 
   /**
@@ -1162,6 +1271,9 @@ class PluginManager {
         // 重新应用置顶状态（show() 会重置 always-on-top）
         if (session.pinnedMain) {
           sessionMain.setAlwaysOnTop(true, 'screen-saver')
+        }
+        if (sessionMain.webContents && !sessionMain.webContents.isDestroyed()) {
+          sessionMain.webContents.send('transition:exit')
         }
       }
       this._broadcastPluginState()
@@ -1623,8 +1735,13 @@ class PluginManager {
    * 设置插件窗口置顶
    * @param {string} pluginId - 插件ID
    * @param {boolean} flag - 是否置顶
+   * @param {BrowserWindow|null} [senderWindow] - 发起请求的窗口 (独立文件窗口用)
    */
-  setAlwaysOnTop(pluginId, flag) {
+  setAlwaysOnTop(pluginId, flag, senderWindow = null) {
+    if (senderWindow && this.standaloneFileWindows.has(senderWindow)) {
+      senderWindow.setAlwaysOnTop(flag, 'screen-saver')
+      return true
+    }
     const pluginWindow = this.windows.get(pluginId)
     if (pluginWindow && !pluginWindow.isDestroyed()) {
       pluginWindow.setAlwaysOnTop(flag, 'screen-saver')
@@ -1806,6 +1923,13 @@ class PluginManager {
     if (session.pinnedMain) {
       session.main.setAlwaysOnTop(true, 'screen-saver')
     }
+    // 子窗口被直接关闭 (非 returnToParent) 时母窗口可能仍停在 crt-off 亮线态,
+    // 必须补发 transition:exit 让渲染层复位并播放开机动画。
+    try {
+      if (session.main.webContents && !session.main.webContents.isDestroyed()) {
+        session.main.webContents.send('transition:exit')
+      }
+    } catch (_) {}
   }
 
   /**
@@ -1865,6 +1989,11 @@ class PluginManager {
    */
   async cleanup() {
     console.log('[PluginManager] Cleaning up all plugins...')
+
+    for (const win of [...this.standaloneFileWindows.keys()]) {
+      if (win && !win.isDestroyed()) win.close()
+    }
+    this.standaloneFileWindows.clear()
     
     for (const [pluginId, plugin] of this.plugins) {
       if (plugin.state === PluginState.RUNNING) {

@@ -11,6 +11,8 @@ const orderFileName = '.order.json'
 const invalidNamePattern = /[\\/:*?"<>|\x00-\x1f]/
 const assetLimit = 128 * 1024 * 1024
 const workspaceMarker = /\/FastImageWorkspace\s*\(([0-9a-fA-F-]{36})\)/
+const renameRetryDelays = [30, 60, 120, 180]
+const renameRetryCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 function fileError(code) {
   return Object.assign(new Error(code), { code })
@@ -44,6 +46,20 @@ function workspaceIdFromPdf(bytes) {
 function validHistory(history) {
   return Boolean(history && Array.isArray(history.actions) && Number.isSafeInteger(history.cursor) &&
     history.cursor >= 0 && history.cursor <= history.actions.length)
+}
+
+function normalizeBookmarks(bookmarks) {
+  if (!Array.isArray(bookmarks) || bookmarks.length > 20000) return null
+  const pages = new Set()
+  const result = []
+  for (const bookmark of bookmarks) {
+    const { page, label } = bookmark || {}
+    if (!Number.isSafeInteger(page) || page < 0 || pages.has(page) ||
+        typeof label !== 'string' || label.length > 120) return null
+    pages.add(page)
+    result.push({ page, label: label.trim() })
+  }
+  return result.sort((first, second) => first.page - second.page)
 }
 
 function formatOf(name) {
@@ -108,6 +124,18 @@ async function readJSON(file, fallback) {
   }
 }
 
+async function renameWithRetry(source, target) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.rename(source, target)
+      return
+    } catch (error) {
+      if (!renameRetryCodes.has(error.code) || attempt >= renameRetryDelays.length) throw error
+      await new Promise(resolve => setTimeout(resolve, renameRetryDelays[attempt]))
+    }
+  }
+}
+
 async function atomicWrite(file, data, mode = 0o600, beforeRename) {
   const temporary = path.join(path.dirname(file), `.fast-image-${randomUUID()}.tmp`)
   try {
@@ -119,7 +147,7 @@ async function atomicWrite(file, data, mode = 0o600, beforeRename) {
       await handle.close()
     }
     if (beforeRename) await beforeRename()
-    await fs.rename(temporary, file)
+    await renameWithRetry(temporary, file)
   } finally {
     await fs.unlink(temporary).catch(error => {
       if (error.code !== 'ENOENT') throw error
@@ -570,9 +598,9 @@ class FastImageService {
             await atomicJSON(stateFile, state)
           }
           if (state.sourceHash !== sourceHash) throw fileError('SOURCE_CHANGED')
-          base = await fs.readFile(baseFile)
+          base = state.revision === 0 ? bytes : await fs.readFile(baseFile)
           if (!matchesFormat(base, format) || digest(base) !== state.baseHash) throw fileError('RECOVERY_INVALID')
-          restored = true
+          restored = state.revision !== 0
           const workspaceId = state.workspaceId || randomUUID()
           const binding = this.statePathBinding(source)
           if (state.workspaceId !== workspaceId || state.path !== binding) {
@@ -626,7 +654,8 @@ class FastImageService {
         history: document.state.history,
         revision: document.state.revision,
         savedRevision: document.state.savedRevision,
-        workspaceId: document.state.workspaceId
+        workspaceId: document.state.workspaceId,
+        bookmarks: format === 'pdf' ? normalizeBookmarks(document.state.bookmarks) || [] : []
       }
     })
   }
@@ -639,6 +668,19 @@ class FastImageService {
 
   close(owner, id) {
     if (!id || this.documents.get(owner)?.id === id) this.documents.delete(owner)
+  }
+
+  async setBookmarks(owner, id, bookmarks) {
+    const document = this.document(owner, id)
+    const entries = normalizeBookmarks(bookmarks)
+    if (document.format !== 'pdf' || !entries) throw fileError('INVALID_BOOKMARKS')
+    return await this.enqueue(document.path, async () => {
+      const state = { ...document.state, bookmarks: entries }
+      await fs.mkdir(document.folder, { recursive: true })
+      await atomicJSON(document.stateFile, state)
+      document.state = state
+      return entries
+    })
   }
 
   async stage(owner, id, revision, history) {

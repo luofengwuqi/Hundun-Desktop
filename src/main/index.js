@@ -419,18 +419,9 @@ app.whenReady().then(() => {
     platform: process.platform,
     launch: async (pluginId, absolutePath) => {
       if (!pluginManager) throw new Error('插件管理器未就绪')
-      const session = (mainWindow && pluginManager.sessions.get(mainWindow)) || pluginManager.primarySession
-      if (!session) throw new Error('没有可用会话')
-      if (fileMode) {
-        // 文件模式: 直接创建子程序窗口 (无过渡动画 —— 没有母窗口可对齐, 也不需要蒙版)
-        const win = await pluginManager.startPlugin(pluginId, { openFilePath: absolutePath }, session)
-        if (!win) throw new Error('启动子程序失败')
-        win.show()
-        win.focus()
-        return
-      }
-      const result = await pluginManager.launchPluginWithTransition(pluginId, { openFilePath: absolutePath }, session)
-      if (result && result.success === false) throw new Error(result.error || '启动子程序失败')
+      // 始终使用独立文档窗口: 正常运行时与当前程序并行, 冷启动文件模式则只开这一个窗口
+      const win = await pluginManager.openFileWindow(pluginId, absolutePath)
+      if (!win) throw new Error('启动子程序失败')
     },
     dialog: createDialogAdapter({
       dialog,
@@ -441,11 +432,16 @@ app.whenReady().then(() => {
   openWithReady = true
 
   if (fileMode) {
-    // 文件模式: 不建母窗口, 只开子程序; 子程序关闭 (plugin-closed) → 进程退出
-    const session = pluginManager.addSession(null, 'file')
-    if (session) pluginManager.setPrimarySession(session)
-    pluginManager.on('plugin-closed', () => quitIfFileMode())
-    openFileFromSystem(startupOpenFile)
+    // 文件模式: 不建母窗口, 只开独立文档窗口; 全部关闭 → 进程退出
+    pluginManager.on('standalone-file-closed', () => {
+      if (pluginManager.getStandaloneFileWindowCount() === 0) quitIfFileMode()
+    })
+    const files = [
+      ...(startupOpenFile ? [startupOpenFile] : []),
+      ...pendingOpenFiles
+    ]
+    pendingOpenFiles = []
+    for (const filePath of files) openFileFromSystem(filePath)
     return
   }
 
@@ -535,7 +531,7 @@ ipcMain.on('window-pin', (event, pinned) => {
 })
 
 ipcMain.handle('plugin:setAlwaysOnTop', async (event, pluginId, flag) => {
-  return pluginManager.setAlwaysOnTop(pluginId, flag)
+  return pluginManager.setAlwaysOnTop(pluginId, flag, BrowserWindow.fromWebContents(event.sender))
 })
 
 // 自定义协议注册 (用于加载本地资源) 已移除 (V9):

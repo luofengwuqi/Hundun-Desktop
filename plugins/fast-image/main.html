@@ -75,15 +75,30 @@
         <span id="saveStatus" role="status"></span>
         <button id="saveBtn" class="action primary" type="button" data-label="save" data-title="saveTitle"></button>
       </div>
-      <div id="viewport" class="viewport region" tabindex="0" role="region" data-title="image" data-no-tooltip>
-        <div id="pages" class="pages"></div>
+      <div class="editor-body">
+        <div id="viewport" class="viewport region" tabindex="0" role="region" data-title="image" data-no-tooltip>
+          <div id="pages" class="pages"></div>
+        </div>
+        <button id="bookmarksToggle" class="action bookmarks-toggle" type="button" data-label="bookmarks"
+          aria-controls="bookmarksPanel" aria-expanded="false" hidden></button>
+        <aside id="bookmarksPanel" class="bookmarks-panel region" tabindex="-1" data-title="bookmarks" data-no-tooltip hidden inert>
+          <h2 data-label="bookmarks"></h2>
+          <p id="bookmarksEmpty" data-label="bookmarksEmpty"></p>
+          <ul id="bookmarksList" class="bookmarks-list"></ul>
+        </aside>
       </div>
       <div class="editor-footer">
         <section id="tools" class="tools region" tabindex="-1" data-title="tools">
           <div class="drawer-heading">
             <button id="toolsToggle" class="action" type="button" data-label="tools" aria-controls="toolDrawer" aria-expanded="false"></button>
             <div class="drawer-slot">
-              <div id="toolDrawer" class="palette-drawer tool-drawer" role="group" data-title="tools"></div>
+              <div id="toolDrawer" class="palette-drawer tool-drawer" role="group" data-title="tools">
+                <button id="bookmarkAdd" class="tool" type="button" data-tool="bookmark" data-title="bookmarkAdd" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+                    <path d="M4 3h10v18l-5-4-5 4zM19 7v8m-4-4h8"/>
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
         </section>
@@ -133,6 +148,17 @@
         </div>
       </form>
     </dialog>
+    <dialog id="bookmarkRenameDialog" class="confirm-dialog" aria-labelledby="bookmarkRenameLabel">
+      <form id="bookmarkRenameForm">
+        <label id="bookmarkRenameLabel" for="bookmarkName" data-label="bookmarkRename"></label>
+        <input id="bookmarkName" type="text" maxlength="120" autocomplete="off">
+        <div>
+          <button id="bookmarkRemove" class="action danger" type="button" data-label="bookmarkRemove"></button>
+          <button id="bookmarkCancel" class="action" type="button" data-label="cancel"></button>
+          <button class="action primary" type="submit" data-label="confirm"></button>
+        </div>
+      </form>
+    </dialog>
     <div id="importDropHint" class="import-drop-hint" hidden>
       <span data-label="dropHint"></span>
     </div>
@@ -140,6 +166,7 @@
   </div>
   <script src="js/strings.js"></script>
   <script src="js/image-model.js"></script>
+  <script src="js/bookmarks.js"></script>
   <script src="js/editor.js"></script>
   <script src="js/importer.js"></script>
   <script src="js/main.js"></script>

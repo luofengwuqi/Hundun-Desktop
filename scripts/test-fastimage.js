@@ -37,6 +37,126 @@ async function untilPreferencesHydrated(evaluate) {
   })
 }
 
+async function verifyBookmarks(manager, libraryDir) {
+  const fixture = await PDFDocument.create()
+  for (const _page of [1, 2, 3]) fixture.addPage([180, 760])
+  const bytes = Buffer.from(await fixture.save())
+  const file = path.join(libraryDir, 'bookmarks.pdf')
+  await fs.mkdir(libraryDir, { recursive: true })
+  await fs.writeFile(file, bytes)
+  const window = await manager.startPlugin('fast-image')
+  const evaluate = script => window.webContents.executeJavaScript(script, true)
+  const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+  const key = (key, options = {}) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', ${
+    JSON.stringify({ key, ...options, bubbles: true, cancelable: true })
+  }))`)
+  const readScroll = () => evaluate('document.querySelector("#viewport").scrollTop')
+  const seek = page => evaluate(`(() => {
+    const viewport = document.getElementById('viewport')
+    const target = document.querySelector('.page[data-page="${page}"]')
+    viewport.scrollTop += target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 10
+  })()`)
+  const card = '.bookmark-card[data-page="1"]'
+  const target = `${card} .bookmark-target`
+  const open = async () => {
+    await until('bookmark fixture listed', () => evaluate(`!!document.querySelector('[data-file-name="bookmarks.pdf"]')`))
+    await click('[data-file-name="bookmarks.pdf"]')
+    await until('bookmark PDF ready', () => evaluate('!document.querySelector("#bookmarkAdd").hidden'))
+  }
+  window.webContents.setBackgroundThrottling(false)
+  await open()
+  await until('bookmark panel docked', () => evaluate(
+    'document.querySelector("#bookmarksPanel").classList.contains("shown") && document.querySelector("#bookmarksToggle").hidden'
+  ))
+  await seek(1)
+  await until('target page selected', () => evaluate('document.querySelector(".focused-page")?.dataset.page === "1"'))
+  await click('#bookmarkAdd')
+  await until('page bookmarked', () => evaluate(`!!document.querySelector('${card}')`))
+  await click('#bookmarkAdd')
+  assert.equal(await evaluate('document.querySelectorAll(".bookmark-card").length'), 1)
+  await seek(0)
+  await click(target)
+  assert.ok((await readScroll()) < 5)
+  assert.equal(await evaluate(`document.querySelector('${card} .bookmark-edit').hidden`), false)
+  await click(`${card} .bookmark-edit`)
+  assert.equal(await evaluate('document.querySelector("#bookmarkRenameDialog").open'), true)
+  assert.ok((await readScroll()) < 5)
+  await evaluate(`document.querySelector('#bookmarkName').value = 'Mouse name'; document.querySelector('#bookmarkRenameForm').requestSubmit()`)
+  await until('mouse rename saved', () => evaluate(`document.querySelector('${target}').textContent.includes('Mouse name')`))
+  await evaluate(`(() => {
+    const viewport = document.querySelector('#viewport')
+    const original = viewport.scrollTo.bind(viewport)
+    viewport.scrollTo = (...args) => { viewport.dataset.scrollBehavior = args[0]?.behavior || ''; original(...args) }
+  })()`)
+  await click(target)
+  assert.equal(await evaluate('document.querySelector("#viewport").dataset.scrollBehavior'), 'smooth')
+  await until('bookmark scroll reaches page', async () => (await readScroll()) > 600)
+
+  window.setSize(420, 540)
+  await until('bookmark panel switches to drawer', () => evaluate('!document.querySelector("#bookmarksToggle").hidden'))
+  assert.equal(window.getMinimumSize()[0], 420)
+  assert.ok(await evaluate('document.querySelector("#thicknessSlider").getBoundingClientRect().width >= 120'))
+  const narrowColumns = await evaluate('getComputedStyle(document.querySelector("#palette")).gridTemplateColumns')
+  await evaluate('document.querySelector("#viewport").focus()')
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (await evaluate('document.activeElement.id') === 'bookmarksPanel') break
+    await key('Tab', { ctrlKey: true })
+  }
+  assert.equal(await evaluate('document.activeElement.id'), 'bookmarksPanel')
+  assert.equal(await evaluate('document.querySelector("#bookmarksToggle").ariaExpanded'), 'true')
+  await key('m')
+  await evaluate(`document.querySelector('#bookmarkName').value = 'Keyboard name'; document.querySelector('#bookmarkRenameForm').requestSubmit()`)
+  await until('keyboard rename saved', () => evaluate(`document.querySelector('${target}').textContent.includes('Keyboard name')`))
+  await key('Enter')
+  assert.equal(await evaluate('document.querySelector("#bookmarksToggle").ariaExpanded'), 'false')
+  await click('#backBtn')
+  await until('closed bookmark PDF', () => evaluate('!document.querySelector("#home").hidden'))
+  assert.deepEqual(await fs.readFile(file), bytes)
+  await open()
+  assert.ok(await evaluate(`document.querySelector('${target}').textContent.includes('Keyboard name')`))
+  await click('#bookmarksToggle')
+  assert.equal(await evaluate(`document.querySelector('${card} .bookmark-edit').hidden`), true)
+  await click(target)
+  assert.ok((await readScroll()) < 5)
+  window.setSize(800, 540)
+  await until('toolbar reflows wider', () => evaluate(
+    `getComputedStyle(document.querySelector('#palette')).gridTemplateColumns !== ${JSON.stringify(narrowColumns)}`
+  ))
+  await click('[data-tool="pageLength"]')
+  await evaluate(`(() => {
+    const slider = document.querySelector('#heightSlider')
+    slider.value = '0'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await click('#confirmOk')
+  await until('bookmark follows original page after previous page is removed', () => evaluate(
+    `document.querySelector('.page[data-page="0"]').hidden &&
+      document.querySelector('${target} span').textContent === window.fastImageText('bookmarkPage', { number: 1 })`
+  ))
+  await key('z', { ctrlKey: true })
+  await until('bookmark page number is restored by undo', () => evaluate(
+    `document.querySelector('${target} span').textContent === window.fastImageText('bookmarkPage', { number: 2 })`
+  ))
+  await seek(1)
+  await until('bookmarked page selected', () => evaluate('document.querySelector(".focused-page")?.dataset.page === "1"'))
+  await evaluate(`(() => {
+    const slider = document.querySelector('#heightSlider')
+    slider.value = '0'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await click('#confirmOk')
+  await until('bookmark hidden when its page is deleted', () => evaluate(`!document.querySelector('${card}')`))
+  await key('z', { ctrlKey: true })
+  await until('bookmark restored by undo', () => evaluate(`!!document.querySelector('${card}')`))
+  await click(target)
+  await key('Delete')
+  await until('bookmark removed', () => evaluate(`!document.querySelector('${card}')`))
+  window.close()
+  await until('bookmark fixture closed', () => window.isDestroyed())
+  await fs.unlink(file)
+  console.log('PASS PDF bookmark selection, mouse/keyboard rename, smooth jump, responsive drawer, persistence, and delete/undo')
+}
+
 function png(color, height = 360) {
   const width = 180
   const bitmap = Buffer.alloc(width * height * 4)
@@ -82,6 +202,31 @@ async function verifyRecovery(root, original) {
   await fs.writeFile(file, png(0xff354278))
   await assert.rejects(first.write(3, reopened.id, 2, original), { code: 'SOURCE_CHANGED' })
   console.log('PASS recovery, original replacement, and concurrent file protection')
+}
+
+async function verifyTransientRenameRetry(root) {
+  const target = path.join(root, 'rename-retry.png')
+  const storage = path.join(root, 'rename-retry-store')
+  const original = png(0xff00aa11)
+  const update = png(0xff1122aa)
+  await fs.writeFile(target, original)
+  const service = new FastImageService(storage)
+  const opened = await service.open(1, target)
+  await service.stage(1, opened.id, 1, { actions: [{ kind: 'move-pixels', page: 0, dx: 1, dy: 0 }], cursor: 1 })
+  const rename = fs.rename
+  let attempts = 0
+  fs.rename = async (source, destination) => {
+    if (destination === target && attempts++ === 0) throw Object.assign(new Error('busy'), { code: 'EPERM' })
+    return rename(source, destination)
+  }
+  try {
+    assert.deepEqual(await service.write(1, opened.id, 1, update), { savedRevision: 1 })
+  } finally {
+    fs.rename = rename
+  }
+  assert.equal(attempts, 2)
+  assert.deepEqual(await fs.readFile(target), update)
+  console.log('PASS transient Windows rename conflicts retry and save')
 }
 
 function editScript(steps, page = 0) {
@@ -254,7 +399,7 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   assert.equal(homeChrome.footerHeight, 50)
   assert.equal(homeChrome.count, homeChrome.expectedCount)
 
-  assert.equal(await evaluate('document.querySelectorAll(".tool").length'), 6)
+  assert.equal(await evaluate('document.querySelectorAll(".tool:not([hidden])").length'), 6)
   assert.equal(await evaluate(`['#f ff', '25, 25 ，25', '( 128，4, 9 )', '256, 0, 0'].map(FastImageModel.parseColor).join('|')`),
     '#ffffff|#191919|#800409|')
   const snapped = await evaluate(`(() => {
@@ -341,8 +486,12 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
     width: '3',
     value: '3px'
   })
+  window.setSize(420, 540)
+  await until('narrow toolbar reflows', () => evaluate(
+    `getComputedStyle(document.querySelector('#toolDrawer .tool:nth-child(5)')).visibility === 'hidden'`
+  ))
   const toolbar = await evaluate(`(async () => {
-    const buttons = [...document.querySelectorAll('#tools .tool')]
+    const buttons = [...document.querySelectorAll('#tools .tool:not([hidden])')]
     const visible = buttons.filter(button => getComputedStyle(button).visibility === 'visible')
     const bounds = visible.map(button => button.getBoundingClientRect())
     const images = buttons.filter(button => button.dataset.tool !== 'pageLength').map(button => {
@@ -374,6 +523,7 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'pixels')
   await key('w')
   assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'pen')
+  window.setSize(800, 540)
   await key('d')
   assert.equal(await evaluate(`document.querySelector('.tool[aria-pressed="true"]').dataset.tool`), 'highlighter')
   assert.deepEqual(await paletteColors(), ['#ffff00', '#00bfff', ...Array(14).fill(null)])
@@ -1357,14 +1507,20 @@ async function verifyDrawersAndPageEditing(manager, root, chooseFile) {
   await key('ArrowRight', { shiftKey: true })
   assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool:nth-child(2)').dataset.tool`), 'pen')
   assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool[aria-pressed="true"]').dataset.tool`), 'pen')
+  window.setSize(420, 540)
+  await until('narrow palette reflows', () => evaluate('getComputedStyle(document.querySelector("#palette")).gridTemplateColumns.split(" ").length === 4'))
   await click('#paletteToggle')
   await click('.swatch:nth-child(5)')
   const swatches = () => evaluate(`Array.from(document.querySelectorAll('.swatch'), item => item.style.getPropertyValue('--swatch'))`)
   const before = await swatches()
   const selected = await evaluate(`Array.from(document.querySelectorAll('.swatch')).findIndex(item => item.ariaPressed === 'true')`)
-  const color = before[selected]
+  const columns = await evaluate(`getComputedStyle(document.querySelector('#palette')).gridTemplateColumns.split(' ').length`)
+  if (selected < columns) await click(`.swatch:nth-child(${columns + 1})`)
+  const source = Math.max(selected, columns)
+  const sourceColor = before[source]
   await key('W', { shiftKey: true })
-  assert.equal((await swatches())[selected - 4], color)
+  assert.equal((await swatches())[source - columns], sourceColor)
+  window.setSize(800, 540)
 
   await click('[data-tool="text"]')
   await draw([20, 15], [105, 55])
@@ -1418,7 +1574,7 @@ async function verifyDrawersAndPageEditing(manager, root, chooseFile) {
   await start()
   await open(imagePath, true)
   assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool:nth-child(2)').dataset.tool`), 'pen')
-  assert.equal((await swatches())[selected - 4], color)
+  assert.equal((await swatches())[source - columns], sourceColor)
   await click('[data-tool="pageLength"]')
   await height(255)
   await waitHeight(imagePath, 255)
@@ -2487,6 +2643,75 @@ async function verifySyncPreparation(manager, libraryDir, image) {
   console.log('PASS sync preparation saves and closes the editor, rejects reopening during sync, and blocks on timeout')
 }
 
+async function verifySaveFailureExit(manager, libraryDir, image) {
+  const filename = 'save-failure.png'
+  const file = path.join(libraryDir, filename)
+  await fs.writeFile(file, image)
+  const source = await fs.realpath(file)
+  const selector = JSON.stringify(`[data-file-name="${filename}"]`)
+  const ready = 'document.querySelector(".page canvas")?.width > 1'
+  const confirmOpen = 'document.querySelector("#confirmDialog").open'
+  const window = await manager.startPlugin('fast-image')
+  window.webContents.setBackgroundThrottling(false)
+  const evaluate = code => window.webContents.executeJavaScript(code, true)
+  await until('save failure fixture is listed', () => evaluate(`!!document.querySelector(${selector})`))
+  await evaluate(`document.querySelector(${selector}).click()`)
+  await until('save failure fixture is open', () => evaluate(ready))
+
+  const rename = fs.rename
+  let recoveryBlocked = true
+  fs.rename = async (temporary, target) => {
+    if (target === source) throw Object.assign(new Error('File in use'), { code: 'EBUSY' })
+    if (recoveryBlocked && path.basename(target) === 'state.json') {
+      throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' })
+    }
+    return rename(temporary, target)
+  }
+  try {
+    await evaluate(editScript([['pointerdown', 30, 30], ['pointermove', 80, 80], ['pointerup', 80, 80]]))
+    await evaluate('document.querySelector("#backBtn").click()')
+    await until('recovery write failure reported', () => evaluate(
+      'document.querySelector("#saveStatus").textContent === fastImageText("recoveryWriteFailed")'
+    ))
+    assert.equal(await evaluate(confirmOpen), false)
+    assert.equal(await evaluate('document.querySelector("#editor").hidden'), false)
+
+    recoveryBlocked = false
+    const syncResult = await manager.preparePluginsForSync()
+    assert.equal(syncResult.ok, false)
+    assert.equal(await evaluate(confirmOpen), false)
+    assert.equal(await evaluate('document.querySelector("#editor").hidden'), false)
+
+    await evaluate('document.querySelector("#backBtn").click()')
+    await until('recovery exit dialog opens', () => evaluate(confirmOpen))
+    assert.match(await evaluate('document.querySelector("#confirmMessage").textContent'), /EBUSY/)
+    await evaluate(`new Promise(resolve => {
+      document.querySelector("#confirmDialog").addEventListener("close", () => resolve(true), { once: true })
+      document.querySelector("#confirmCancel").click()
+    })`)
+    assert.equal(await evaluate('document.querySelector("#editor").hidden'), false)
+    assert.deepEqual(await fs.readFile(file), image)
+
+    window.close()
+    await until('native close offers recovery exit', () => evaluate(confirmOpen))
+    await evaluate('document.querySelector("#confirmOk").click()')
+    await until('window closes with recovery', () => window.isDestroyed())
+    assert.deepEqual(await fs.readFile(file), image)
+  } finally {
+    fs.rename = rename
+  }
+
+  const reopened = await manager.startPlugin('fast-image')
+  const evaluateReopened = code => reopened.webContents.executeJavaScript(code, true)
+  await until('recovery fixture is listed again', () => evaluateReopened(`!!document.querySelector(${selector})`))
+  await evaluateReopened(`document.querySelector(${selector}).click()`)
+  await until('recovered edits are written to the original', async () => !(await fs.readFile(file)).equals(image))
+  reopened.close()
+  await until('recovered fixture closes', () => reopened.isDestroyed())
+  await fs.unlink(file)
+  console.log('PASS save failure keeps unstaged edits open, offers recovery after staging, and restores edits on reopen')
+}
+
 let scratch
 fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   scratch = root
@@ -2498,6 +2723,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
     image: path.join(root, '原图.png'), jpeg: path.join(root, '照片.jpg'), pdf: path.join(root, '原文件.pdf')
   }
   await verifyRecovery(root, image)
+  await verifyTransientRenameRetry(root)
   await fs.writeFile(files.image, image)
   await fs.writeFile(files.jpeg, nativeImage.createFromBuffer(png(0xffffffff, 720)).toJPEG(95))
   const pdf = await PDFDocument.create()
@@ -2538,6 +2764,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
     ipcMain,
     getPluginId: contents => manager._getWindowPluginId(contents)
   })
+  await verifyBookmarks(manager, libraryDir)
   const window = await manager.startPlugin('fast-image')
   assert.ok(window)
   window.webContents.setBackgroundThrottling(false)
@@ -2549,6 +2776,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   await until('native close completes after save', () => window.isDestroyed())
   assert.notDeepEqual(await fs.readFile(libraryPdf), pdfBeforeClose)
   console.log('PASS native window close commits and saves the active text box')
+  await verifySaveFailureExit(manager, libraryDir, image)
   await verifySyncPreparation(manager, libraryDir, image)
   await verifyScannedPdf(manager, libraryDir)
   picked = path.join(root, 'crash.png')

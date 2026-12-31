@@ -10,12 +10,13 @@
  * 覆盖: startPlugin 直启 / 主窗口被意外 show (页面重载/HMR) / 插件切换 /
  *       返回母程序 / 再次启动 (existing-window 路径) / 插件 X 关闭 / 挂起
  */
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, ipcMain } = require('electron')
 const path = require('path')
 const os = require('os')
 const fs = require('fs')
 const { PluginManager } = require('../src/main/plugin-manager')
 const { registerSoundSettingsIPC } = require('../src/main/sound-settings')
+const { listDirectory } = require('../src/main/file-listing')
 
 // 隔离 userData: 插件真实 storage (hundundesktop-data/*.json) 不写用户真实数据
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'winlife-')))
@@ -50,6 +51,52 @@ const checkInvariant = (label, mainWin, allowAllHidden = false) => {
 app.whenReady().then(async () => {
   // 注册音效设置 IPC (插件 preload 启动时会 sendSync 读取, 与真实主进程一致)
   registerSoundSettingsIPC()
+
+  // FastTXT 最小文件 IPC (真实初始化 / 打开外部文档所需; 数据落隔离 userData)
+  const fastTxtBase = path.join(app.getPath('userData'), 'plugins', 'fast-txt', 'file')
+  fs.mkdirSync(fastTxtBase, { recursive: true })
+  const fastTxtPath = (rel) => {
+    const target = path.resolve(fastTxtBase, String(rel == null ? '' : rel))
+    if (target !== fastTxtBase && !target.startsWith(fastTxtBase + path.sep)) {
+      throw new Error('fasttxt path escape')
+    }
+    return target
+  }
+  ipcMain.handle('fasttxt:getBasePath', () => fastTxtBase)
+  ipcMain.handle('fasttxt:readDir', async (_event, _pluginId, rel, options) => {
+    try { return await listDirectory(fastTxtPath(rel || ''), { metadata: options?.metadata !== false }) } catch (_) { return [] }
+  })
+  ipcMain.handle('fasttxt:readFile', async (_event, _pluginId, rel) => {
+    try { return await fs.promises.readFile(fastTxtPath(rel), 'utf-8') } catch (_) { return null }
+  })
+  ipcMain.handle('fasttxt:writeFile', (_event, _pluginId, rel, content) => {
+    try {
+      const target = fastTxtPath(rel)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      const tmp = target + '.tmp'
+      fs.writeFileSync(tmp, content, 'utf-8')
+      fs.renameSync(tmp, target)
+      return true
+    } catch (_) { return false }
+  })
+  ipcMain.handle('fasttxt:deleteFile', (_event, _pluginId, rel) => {
+    try { fs.rmSync(fastTxtPath(rel), { recursive: true, force: true }); return true } catch (_) { return false }
+  })
+  ipcMain.handle('fasttxt:mkdir', (_event, _pluginId, rel) => {
+    try { fs.mkdirSync(fastTxtPath(rel), { recursive: true }); return true } catch (_) { return false }
+  })
+  ipcMain.handle('fasttxt:rename', (_event, _pluginId, oldRel, newRel) => {
+    try { fs.renameSync(fastTxtPath(oldRel), fastTxtPath(newRel)); return true } catch (_) { return false }
+  })
+  ipcMain.handle('fasttxt:exists', (_event, _pluginId, rel) => {
+    try { return fs.existsSync(fastTxtPath(rel)) } catch (_) { return false }
+  })
+  ipcMain.handle('fasttxt:stat', (_event, _pluginId, rel) => {
+    try {
+      const stat = fs.statSync(fastTxtPath(rel))
+      return { size: stat.size, mtime: stat.mtime.getTime(), isDirectory: stat.isDirectory() }
+    } catch (_) { return null }
+  })
 
   // ---------- 母程序窗口 (真实规格: 无边框/透明) ----------
   const mainWindow = new BrowserWindow({
@@ -234,6 +281,99 @@ app.whenReady().then(async () => {
   check('J. 全部子程序最小化/恢复后母程序可见', mainBackVisible,
     `mainVisible=${mainWindow.isVisible()}`)
   checkInvariant('J end', mainWindow)
+
+  // ---------- K. 系统「打开方式」独立文件窗口 (与运行中的程序并行) ----------
+  const tempOpenFile = path.join(app.getPath('userData'), 'A.txt')
+  fs.writeFileSync(tempOpenFile, 'desktop A content', 'utf8')
+
+  // K1. 模拟 HundunDesktop 正在运行: 主会话打开 fast-txt
+  await pm.launchPluginWithTransition('fast-txt')
+  await sleep(500)
+  const originalFastTxt = pm.getPluginWindow('fast-txt')
+  check('K. 主会话 fast-txt 正在运行且可见', !!(originalFastTxt && originalFastTxt.isVisible()))
+
+  await mainWindow.webContents.executeJavaScript(`
+    window.__transitionExitCount = 0
+    require('electron').ipcRenderer.on('transition:exit', () => { window.__transitionExitCount++ })
+    true
+  `, true)
+
+  // K2. 打开 A.txt → 新建独立窗口, 原 fast-txt 和主会话保持原状
+  const fileWin = await pm.openFileWindow('fast-txt', tempOpenFile)
+  await sleep(600)
+  check('K. 独立文件窗口已创建且可见',
+    !!(fileWin && !fileWin.isDestroyed() && fileWin.isVisible()))
+  check('K. 独立窗口与普通 fast-txt 不是同一个实例', fileWin !== originalFastTxt)
+  check('K. 原 fast-txt 继续运行且可见',
+    !!(originalFastTxt && !originalFastTxt.isDestroyed() && originalFastTxt.isVisible()))
+  check('K. 普通插件槽位仍指向原窗口', pm.getPluginWindow('fast-txt') === originalFastTxt)
+  check('K. 独立窗口不改变插件归属', pm.getPluginOwner('fast-txt') === pm.primarySession)
+  check('K. 主窗口仍保持隐藏', !mainWindow.isVisible())
+  check('K. 独立窗口计数 = 1', pm.getStandaloneFileWindowCount() === 1)
+
+  const initialPath = await fileWin.webContents.executeJavaScript(
+    `window.hundun && window.hundun.openFile ? window.hundun.openFile.getInitialPath() : null`, true
+  ).catch(() => null)
+  const fileModeFlag = await fileWin.webContents.executeJavaScript(
+    `window.hundun && window.hundun.openFile ? window.hundun.openFile.isFileMode() : false`, true
+  ).catch(() => false)
+  check('K. 独立窗口拿到待打开文件路径', initialPath === tempOpenFile, String(initialPath))
+  check('K. 独立窗口按文件模式退出', fileModeFlag === true)
+
+  const readBack = await fileWin.webContents.executeJavaScript(
+    `window.hundun.openFile.read(${JSON.stringify(tempOpenFile)})`, true
+  ).catch(() => null)
+  check('K. 独立窗口拥有该文件的读写授权', readBack === 'desktop A content')
+
+  let editorReady = false
+  for (let i = 0; i < 30 && !editorReady; i++) {
+    editorReady = await fileWin.webContents.executeJavaScript(
+      `typeof currentView !== 'undefined' && currentView === 'editor' &&
+       typeof editingFile !== 'undefined' && !!editingFile &&
+       editingFile.absolutePath === ${JSON.stringify(tempOpenFile)}`, true
+    ).catch(() => false)
+    if (!editorReady) await sleep(100)
+  }
+  check('K. 独立窗口已把 A.txt 载入编辑器', editorReady === true)
+
+  // K3. 按编辑器 ✕ 的路径保存并退出 → 只关闭独立窗口, 不影响原 fast-txt / 主会话
+  await fileWin.webContents.executeJavaScript(
+    `editorContent = 'desktop A edited';
+     editorTextarea.value = editorContent;
+     closeEditor();
+     true`, true
+  ).catch(() => {})
+  let fileWinClosed = false
+  for (let i = 0; i < 30 && !fileWinClosed; i++) {
+    await sleep(100)
+    fileWinClosed = fileWin.isDestroyed()
+  }
+  check('K. 文件模式保存退出只关闭独立窗口', fileWinClosed === true)
+  check('K. 退出前已写回原文件',
+    fs.readFileSync(tempOpenFile, 'utf8') === 'desktop A edited',
+    JSON.stringify(fs.readFileSync(tempOpenFile, 'utf8')))
+  check('K. 原 fast-txt 窗口仍在运行',
+    !!(originalFastTxt && !originalFastTxt.isDestroyed() && originalFastTxt.isVisible()))
+  check('K. 独立窗口关闭后主窗口仍未弹出', !mainWindow.isVisible())
+  check('K. 独立窗口计数清零', pm.getStandaloneFileWindowCount() === 0)
+
+  // K4. 普通插件窗口被直接关闭时, 母窗口恢复并补发 transition:exit (防 crt-off 亮线残留)
+  const beforeExitCount = await mainWindow.webContents.executeJavaScript(
+    `window.__transitionExitCount`, true
+  )
+  originalFastTxt.close()
+  let mainRecovered = false
+  for (let i = 0; i < 30 && !mainRecovered; i++) {
+    await sleep(100)
+    mainRecovered = mainWindow.isVisible()
+  }
+  const afterExitCount = await mainWindow.webContents.executeJavaScript(
+    `window.__transitionExitCount`, true
+  ).catch(() => beforeExitCount)
+  check('K. 普通插件直接关闭后母窗口恢复', mainRecovered === true)
+  check('K. 母窗口恢复时补发 transition:exit', afterExitCount > beforeExitCount,
+    `${beforeExitCount} -> ${afterExitCount}`)
+  checkInvariant('K end', mainWindow)
 
   // 母程序自身的最小化按钮 (静态断言: App.vue 按钮 + main.css 样式 + window-minimize IPC)
   const appVue = fs.readFileSync(path.join(__dirname, '../src/renderer/App.vue'), 'utf8')

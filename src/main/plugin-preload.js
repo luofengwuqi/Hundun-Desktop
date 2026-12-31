@@ -362,6 +362,7 @@ window.hundun = {
     reorder: (view, names) => ipcRenderer.invoke('fast-image:reorder', view, names),
     openFolder: () => ipcRenderer.invoke('fast-image:open-folder'),
     stage: (id, revision, history) => ipcRenderer.invoke('fast-image:stage', id, revision, history),
+    bookmarks: (id, entries) => ipcRenderer.invoke('fast-image:bookmarks', id, entries),
     write: (id, revision, bytes, live) => ipcRenderer.invoke('fast-image:write', id, revision, bytes, live),
     assetAdd: (bytes) => ipcRenderer.invoke('fast-image:asset-add', bytes),
     assetRead: (id) => ipcRenderer.invoke('fast-image:asset-read', id),
