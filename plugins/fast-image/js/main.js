@@ -74,13 +74,14 @@
   }
 
   function showToast(label, values) {
-    showToastMessage(text(label, values))
+    showToastMessage(text(label, values), label === 'bookmarkAdded')
   }
 
-  function showToastMessage(message) {
+  function showToastMessage(message, success = false) {
     clearTimeout(toastTimer)
     toast.hidden = false
     toast.classList.toggle('editor-toast', !editorView.hidden)
+    toast.classList.toggle('toast-success', success)
     toast.textContent = message
     toastTimer = setTimeout(() => { toast.hidden = true }, 3800)
   }

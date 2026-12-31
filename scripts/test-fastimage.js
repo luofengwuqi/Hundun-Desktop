@@ -72,8 +72,20 @@ async function verifyBookmarks(manager, libraryDir) {
   await until('target page selected', () => evaluate('document.querySelector(".focused-page")?.dataset.page === "1"'))
   await click('#bookmarkAdd')
   await until('page bookmarked', () => evaluate(`!!document.querySelector('${card}')`))
+  assert.equal(await evaluate(`(() => {
+    const toast = document.querySelector('#toast')
+    const bounds = toast.getBoundingClientRect()
+    return !toast.hidden && toast.classList.contains('toast-success') &&
+      toast.textContent === fastImageText('bookmarkAdded') &&
+      Math.abs(innerWidth - bounds.right - 14) <= 1 && Math.abs(innerHeight - bounds.bottom - 14) <= 1
+  })()`), true)
   await click('#bookmarkAdd')
   assert.equal(await evaluate('document.querySelectorAll(".bookmark-card").length'), 1)
+  assert.equal(await evaluate(`(() => {
+    const toast = document.querySelector('#toast')
+    return !toast.hidden && !toast.classList.contains('toast-success') &&
+      toast.textContent === fastImageText('bookmarkExists')
+  })()`), true)
   await seek(0)
   await click(target)
   assert.ok((await readScroll()) < 5)
@@ -464,9 +476,23 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
     const label = rect('.thickness-label')
     const slider = rect('#thicknessSlider')
     const output = rect('#thicknessValue')
+    const viewport = rect('#viewport')
+    const zoom = rect('#zoomLevel')
     const center = innerWidth / 2
     return {
       horizontal: tools.right <= thickness.left + 1 && thickness.right <= palette.left + 1,
+      equalWidths: Math.abs(tools.width - thickness.width) <= 1 && Math.abs(palette.width - thickness.width) <= 1,
+      padded: ['#tools', '#thicknessRegion', '#paletteRegion'].every(selector => {
+        const style = getComputedStyle(document.querySelector(selector))
+        return parseFloat(style.paddingLeft) > 0 && style.paddingLeft === style.paddingRight
+      }),
+      iconToggles: ['tools', 'palette'].every(name => {
+        const button = document.getElementById(name + 'Toggle')
+        return !button.textContent.trim() && !!button.querySelector('svg') &&
+          button.getAttribute('aria-label') === fastImageText(name)
+      }),
+      zoomInCorner: viewport.right - zoom.right === 18 && viewport.bottom - zoom.bottom === 18 &&
+        getComputedStyle(document.querySelector('#zoomLevel')).pointerEvents === 'none',
       center: Math.abs((thickness.left + thickness.width / 2) - center) <= 1 &&
         Math.abs((hint.left + hint.width / 2) - center) <= 1 &&
         Math.abs(((label.left + output.right) / 2) - center) <= 1,
@@ -479,6 +505,10 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
   })()`)
   assert.deepEqual(editorLayout, {
     horizontal: true,
+    equalWidths: true,
+    padded: true,
+    iconToggles: true,
+    zoomInCorner: true,
     center: true,
     sliderInside: true,
     hintAlign: 'center',
