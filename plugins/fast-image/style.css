@@ -87,7 +87,8 @@ button:disabled { opacity: .55; cursor: default; }
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-family: 'Press Start 2P', 'Fusion Pixel CJK', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  font-size: 10px;
   color: var(--muted);
   -webkit-app-region: no-drag;
 }
@@ -115,7 +116,7 @@ button:disabled { opacity: .55; cursor: default; }
 }
 
 .theme-toggle[aria-checked="true"]::before { transform: translateX(16px); }
-.logo { display: flex; align-items: center; gap: 8px; color: var(--accent-primary); font-size: 14px; letter-spacing: 3px; text-shadow: 0 0 10px var(--accent-primary); }
+.logo { display: flex; align-items: center; gap: 8px; color: var(--accent-primary); font-family: 'Press Start 2P', 'Fusion Pixel CJK', 'Noto Sans SC', 'Microsoft YaHei', sans-serif; font-size: 12px; letter-spacing: 2px; text-shadow: 0 0 10px var(--accent-primary); }
 .logo [aria-hidden] { font-size: 18px; }
 
 .window-btn {
@@ -705,13 +706,13 @@ body.light-mode .footer-btn.refresh-btn .btn-icon { color: var(--text-primary); 
 .editor-footer {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
+  align-items: stretch;
   padding: 6px 13px;
   border-top: 2px solid var(--border);
   background: var(--bg-secondary);
 }
 
-.editor-footer > .region { padding-inline: clamp(4px, 1vw, 16px); }
+.editor-footer > .region { padding-inline: clamp(8px, 2vw, 44px); }
 .tools, .palette-region { width: 100%; min-width: 0; justify-self: center; }
 
 .tool {
@@ -824,22 +825,21 @@ body.light-mode .footer-btn.refresh-btn .btn-icon { color: var(--text-primary); 
   white-space: nowrap;
 }
 
-.drawer-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 6px; }
-.drawer-slot { position: relative; flex: 0 0 100%; order: -1; min-width: 0; height: 34px; }
-.drawer-toggle { display: grid; place-items: center; padding-inline: 8px; }
-.drawer-toggle svg { width: 16px; height: 16px; pointer-events: none; }
+.drawer-heading { display: flex; gap: 4px; height: 100%; min-height: 40px; }
+.drawer-slot { position: relative; flex: 1; min-width: 0; }
+.drawer-toggle { width: 23px; padding: 0; font-size: 15px; }
 
 .palette-drawer {
+  --drawer-cell-min: 26px;
   position: absolute;
   z-index: 4;
   bottom: 0;
   inset-inline: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(26px, 1fr));
-  grid-auto-rows: 24px;
-  align-content: start;
+  grid-template-columns: repeat(auto-fit, minmax(var(--drawer-cell-min), 1fr));
+  grid-auto-rows: 100%;
   gap: 4px;
-  height: 34px;
+  height: 100%;
   padding: 4px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -849,11 +849,15 @@ body.light-mode .footer-btn.refresh-btn .btn-icon { color: var(--text-primary); 
 }
 
 .palette-drawer.expanded {
-  height: auto;
-  max-height: 50vh;
-  overflow-y: auto;
   border-color: var(--accent-primary);
   box-shadow: 0 0 10px var(--shadow-color);
+}
+.palette-drawer.expanded:has(> .drawer-overflow) {
+  height: auto;
+  min-height: 100%;
+  max-height: 50vh;
+  grid-auto-rows: 30px;
+  overflow-y: auto;
 }
 .swatch { min-width: 0; padding: 0; border: 1px solid var(--border); background: var(--swatch, var(--well)); border-radius: 3px; }
 .palette-drawer:not(.expanded) > .drawer-overflow { visibility: hidden; }
@@ -908,7 +912,14 @@ body.light-mode .footer-btn.refresh-btn .btn-icon { color: var(--text-primary); 
 }
 .toast { position: fixed; z-index: 11; right: 12px; top: 57px; max-width: min(410px, 80vw); background: var(--card); border: 1px solid var(--accent-primary); padding: 7px 10px; border-radius: 4px; overflow-wrap: anywhere; }
 .toast.editor-toast { top: auto; right: 14px; bottom: 14px; }
-.toast.toast-success { pointer-events: none; font-weight: 600; }
+.toast.bookmark-toast {
+  position: absolute;
+  top: auto;
+  right: 16px;
+  bottom: 52px;
+  pointer-events: none;
+}
+.toast.toast-success { font-weight: 600; }
 .toast-success::before {
   content: "✓" / "";
   margin-inline-end: 6px;
@@ -920,6 +931,7 @@ body.light-mode .footer-btn.refresh-btn .btn-icon { color: var(--text-primary); 
   .theme span { display: none; }
   .document-bar { padding-inline: 7px; gap: 5px; }
   .editor-footer { padding-inline: 8px; }
+  .editor-footer > .region { padding-inline: 4px; }
 }
 
 @media (max-width: 460px) {

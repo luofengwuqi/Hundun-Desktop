@@ -592,9 +592,16 @@ const checkUpdate = async () => {
           buttons)
       } else {
         playSound('OK')
+        const buttons = [{ text: t('cartridge.ok'), class: 'primary', action: closeModal }]
+        if (res.targetKind && res.latest?.version === res.currentVersion) {
+          buttons.push({
+            text: t('settings.updateReinstall'),
+            action: () => applyUpdate(res.latest, { reinstall: true })
+          })
+        }
         showModal('✅', t('settings.updateLatestTitle'),
           t('settings.updateLatestMsg', { version: res.currentVersion }),
-          [{ text: t('cartridge.ok'), class: 'primary', action: closeModal }])
+          buttons)
       }
     } else {
       playSound('error')
@@ -614,7 +621,7 @@ const checkUpdate = async () => {
 }
 
 // 下载 → 安装 → 重启, 全流程在弹窗里推进度
-const applyUpdate = async (latest) => {
+const applyUpdate = async (latest, { reinstall = false } = {}) => {
   if (updating.value) return
   const api = window.electronAPI || {}
   const version = (latest && latest.version) || ''
@@ -638,7 +645,7 @@ const applyUpdate = async (latest) => {
     }))
   }
   modalIcon.value = '⬇️'
-  modalTitle.value = t('settings.updateDownloadingTitle')
+  modalTitle.value = t(reinstall ? 'settings.updateReinstallDownloading' : 'settings.updateDownloadingTitle')
   modalButtons.value = []
   modalVisible.value = true
   drawDownload()
@@ -667,7 +674,7 @@ const applyUpdate = async (latest) => {
 
   // ---- 2/2 安装 (deb 会弹系统授权框, 给足心理预期) ----
   modalIcon.value = '📦'
-  modalTitle.value = t('settings.updateInstallingTitle')
+  modalTitle.value = t(reinstall ? 'settings.updateReinstall' : 'settings.updateInstallingTitle')
   modalMessage.value = t('settings.updateInstallingMsg', { version })
   let inst
   try {

@@ -244,8 +244,8 @@ var(--shadow-color)
 
 > **官方插件配色是强约束**：深色恒为黑绿（`--accent-primary: #00ff88`），浅色恒为馄饨黄（`#FFF8E8` 底 + 朱红 `#C3272B`）。不要为自己的插件挑品牌当主色，品牌色只能写进 `manifest.json` 的 `color` / `iconColor`。提交前跑 `npm run check:theme` 校验，详见 `PLUGIN_SPEC.md` §8.3。
 
-- 头部标题 / 徽章使用默认字体 `'Noto Sans SC', sans-serif`
-- 像素字体 `'Press Start 2P'` 保留给正文、弹窗标签、键位帽等元素
+- 头部标题 / 徽章 / 深浅色标签使用像素字体 `'Press Start 2P', 'Fusion Pixel CJK', 'Noto Sans SC', sans-serif`（英文走 Press Start 2P，中文走随包的 Fusion Pixel CJK）
+- 正文、弹窗标签、键位帽继续使用同款像素字体或各自既定的等宽/正文字体
 - 可参考内置插件的 `css/base.css`、`css/header.css` 与 `deco-screws.css`
 
 ## 键盘与交互约定

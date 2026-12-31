@@ -90,6 +90,8 @@ export default {
     updateLater: '以后再说',
     updateLatestTitle: '已是最新',
     updateLatestMsg: '当前版本 v{version} 已经是最新版本～',
+    updateReinstall: '重装当前版本',
+    updateReinstallDownloading: '正在下载当前版本',
     updateFailTitle: '检查失败',
     updateFailMsg: '检查更新失败，请检查网络连接后重试。<br><span style="opacity:.6">({reason})</span>',
     // 自动更新 (决策74)

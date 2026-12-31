@@ -81,6 +81,7 @@
             <div id="pages" class="pages"></div>
           </div>
           <output id="zoomLevel"></output>
+          <div id="bookmarkToast" class="toast bookmark-toast" role="status" hidden></div>
         </div>
         <button id="bookmarksToggle" class="action bookmarks-toggle" type="button" data-label="bookmarks"
           aria-controls="bookmarksPanel" aria-expanded="false" hidden></button>
@@ -93,12 +94,6 @@
       <div class="editor-footer">
         <section id="tools" class="tools region" tabindex="-1" data-title="tools">
           <div class="drawer-heading">
-            <button id="toolsToggle" class="action drawer-toggle" type="button" data-title="tools" aria-controls="toolDrawer" aria-expanded="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
-                <rect x="3" y="7" width="18" height="13" rx="2"/>
-                <path d="M8 7V4h8v3M3 12h18m-12 0v3m6-3v3"/>
-              </svg>
-            </button>
             <div class="drawer-slot">
               <div id="toolDrawer" class="palette-drawer tool-drawer" role="group" data-title="tools">
                 <button id="bookmarkAdd" class="tool" type="button" data-tool="bookmark" data-title="bookmarkAdd" hidden>
@@ -108,6 +103,7 @@
                 </button>
               </div>
             </div>
+            <button id="toolsToggle" class="action drawer-toggle" type="button" data-title="tools" aria-controls="toolDrawer" aria-expanded="false" hidden>…</button>
           </div>
         </section>
         <section id="thicknessRegion" class="thickness-region region" tabindex="-1" role="group" data-title="thickness">
@@ -125,15 +121,10 @@
         </section>
         <section id="paletteRegion" class="palette-region region" tabindex="-1" data-title="palette">
           <div class="drawer-heading">
-            <button id="paletteToggle" class="action drawer-toggle" type="button" data-title="palette" aria-controls="palette" aria-expanded="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
-                <path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.3 1.5 1.5 0 0 1 1.1-2.5H18a3 3 0 0 0 3-3C21 7 17 3 12 3Z"/>
-                <path d="M7 12h1m1-4h1m3-1h1m3 3h1"/>
-              </svg>
-            </button>
             <div class="drawer-slot">
               <div id="palette" class="palette-drawer" role="group" data-title="palette"></div>
             </div>
+            <button id="paletteToggle" class="action drawer-toggle" type="button" data-title="palette" aria-controls="palette" aria-expanded="false" hidden>…</button>
           </div>
         </section>
       </div>

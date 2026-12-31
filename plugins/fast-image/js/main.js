@@ -25,6 +25,7 @@
   const fileCount = document.getElementById('fileCount')
   const homeStatus = document.getElementById('homeStatus')
   const toast = document.getElementById('toast')
+  const bookmarkToast = document.getElementById('bookmarkToast')
   const themeToggle = document.getElementById('themeToggle')
   const pinButton = document.getElementById('pinBtn')
   const confirmDialog = document.getElementById('confirmDialog')
@@ -35,6 +36,7 @@
   const confirmOk = document.getElementById('confirmOk')
 
   let toastTimer
+  let bookmarkToastTimer
   let files = []
   let trash = []
   let libraryRoot = ''
@@ -74,14 +76,21 @@
   }
 
   function showToast(label, values) {
-    showToastMessage(text(label, values), label === 'bookmarkAdded')
+    if (['bookmarkAdded', 'bookmarkExists', 'bookmarkFailed'].includes(label)) {
+      clearTimeout(bookmarkToastTimer)
+      bookmarkToast.classList.toggle('toast-success', label === 'bookmarkAdded')
+      bookmarkToast.textContent = text(label, values)
+      bookmarkToast.hidden = false
+      bookmarkToastTimer = setTimeout(() => { bookmarkToast.hidden = true }, 3800)
+      return
+    }
+    showToastMessage(text(label, values))
   }
 
-  function showToastMessage(message, success = false) {
+  function showToastMessage(message) {
     clearTimeout(toastTimer)
     toast.hidden = false
     toast.classList.toggle('editor-toast', !editorView.hidden)
-    toast.classList.toggle('toast-success', success)
     toast.textContent = message
     toastTimer = setTimeout(() => { toast.hidden = true }, 3800)
   }

@@ -89,6 +89,8 @@ export default {
     updateLater: 'Later',
     updateLatestTitle: 'Up to date',
     updateLatestMsg: 'You are on the latest version (v{version}).',
+    updateReinstall: 'Reinstall current version',
+    updateReinstallDownloading: 'Downloading current version',
     updateFailTitle: 'Check failed',
     updateFailMsg: 'Failed to check for updates. Please check your network and try again.<br><span style="opacity:.6">({reason})</span>',
     // Auto update (decision 74)

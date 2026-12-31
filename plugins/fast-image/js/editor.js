@@ -190,8 +190,8 @@
         this.updateDrawers()
         this.bookmarks.layout()
       })
-      layoutObserver.observe(this.toolDrawer.parentElement)
-      layoutObserver.observe(this.paletteElement.parentElement)
+      layoutObserver.observe(this.toolRegion)
+      layoutObserver.observe(this.paletteRegion)
       layoutObserver.observe(this.viewport)
     }
 
@@ -478,10 +478,18 @@
     }
 
     updateDrawers() {
-      for (const drawer of [this.toolDrawer, this.paletteElement]) {
-        if (!drawer.clientWidth) continue
-        const columns = this.drawerColumns(drawer)
+      for (const [drawer, toggle] of [[this.toolDrawer, this.toolsToggle], [this.paletteElement, this.paletteToggle]]) {
+        const width = toggle.parentElement.clientWidth
+        if (!width) continue
         const items = [...drawer.children].filter(button => !button.hidden)
+        const style = getComputedStyle(drawer)
+        const cell = parseFloat(style.getPropertyValue('--drawer-cell-min'))
+        const gap = parseFloat(style.columnGap)
+        const insets = [style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth]
+          .reduce((sum, value) => sum + parseFloat(value), 0)
+        const required = items.length * (cell + gap) - gap + insets
+        toggle.hidden = required <= width
+        const columns = this.drawerColumns(drawer)
         items.forEach((button, index) => button.classList.toggle('drawer-overflow', index >= columns))
       }
     }

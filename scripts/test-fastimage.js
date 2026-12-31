@@ -73,16 +73,20 @@ async function verifyBookmarks(manager, libraryDir) {
   await click('#bookmarkAdd')
   await until('page bookmarked', () => evaluate(`!!document.querySelector('${card}')`))
   assert.equal(await evaluate(`(() => {
-    const toast = document.querySelector('#toast')
+    const toast = document.querySelector('#bookmarkToast')
     const bounds = toast.getBoundingClientRect()
+    const viewport = document.querySelector('#viewport').getBoundingClientRect()
+    const zoom = document.querySelector('#zoomLevel').getBoundingClientRect()
     return !toast.hidden && toast.classList.contains('toast-success') &&
       toast.textContent === fastImageText('bookmarkAdded') &&
-      Math.abs(innerWidth - bounds.right - 14) <= 1 && Math.abs(innerHeight - bounds.bottom - 14) <= 1
+      viewport.right - bounds.right === 16 &&
+      bounds.bottom < zoom.top && Math.abs(viewport.bottom - bounds.bottom - 52) <= 1 &&
+      getComputedStyle(toast).pointerEvents === 'none'
   })()`), true)
   await click('#bookmarkAdd')
   assert.equal(await evaluate('document.querySelectorAll(".bookmark-card").length'), 1)
   assert.equal(await evaluate(`(() => {
-    const toast = document.querySelector('#toast')
+    const toast = document.querySelector('#bookmarkToast')
     return !toast.hidden && !toast.classList.contains('toast-success') &&
       toast.textContent === fastImageText('bookmarkExists')
   })()`), true)
@@ -484,12 +488,16 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
       equalWidths: Math.abs(tools.width - thickness.width) <= 1 && Math.abs(palette.width - thickness.width) <= 1,
       padded: ['#tools', '#thicknessRegion', '#paletteRegion'].every(selector => {
         const style = getComputedStyle(document.querySelector(selector))
-        return parseFloat(style.paddingLeft) > 0 && style.paddingLeft === style.paddingRight
+        return parseFloat(style.paddingLeft) >= 16 && style.paddingLeft === style.paddingRight
       }),
-      iconToggles: ['tools', 'palette'].every(name => {
+      inlineDrawers: ['tools', 'palette'].every(name => {
         const button = document.getElementById(name + 'Toggle')
-        return !button.textContent.trim() && !!button.querySelector('svg') &&
-          button.getAttribute('aria-label') === fastImageText(name)
+        const drawer = rect('#' + button.getAttribute('aria-controls'))
+        const region = rect(name === 'tools' ? '#tools' : '#paletteRegion')
+        const toggle = button.getBoundingClientRect()
+        return drawer.height === region.height && drawer.top === region.top &&
+          button.getAttribute('aria-label') === fastImageText(name) &&
+          (button.hidden || (toggle.top === drawer.top && toggle.bottom === drawer.bottom && toggle.left >= drawer.right))
       }),
       zoomInCorner: viewport.right - zoom.right === 18 && viewport.bottom - zoom.bottom === 18 &&
         getComputedStyle(document.querySelector('#zoomLevel')).pointerEvents === 'none',
@@ -507,7 +515,7 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
     horizontal: true,
     equalWidths: true,
     padded: true,
-    iconToggles: true,
+    inlineDrawers: true,
     zoomInCorner: true,
     center: true,
     sliderInside: true,
@@ -516,7 +524,7 @@ async function verifyEditor(window, chooseFile, files, libraryDir, openFolderCal
     width: '3',
     value: '3px'
   })
-  window.setSize(420, 540)
+  window.setSize(550, 540)
   await until('narrow toolbar reflows', () => evaluate(
     `getComputedStyle(document.querySelector('#toolDrawer .tool:nth-child(5)')).visibility === 'hidden'`
   ))
@@ -1533,11 +1541,11 @@ async function verifyDrawersAndPageEditing(manager, root, chooseFile) {
 
   await start()
   await open(imagePath)
-  await click('#toolsToggle')
+  await key('Tab', { ctrlKey: true })
   await key('ArrowRight', { shiftKey: true })
   assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool:nth-child(2)').dataset.tool`), 'pen')
   assert.equal(await evaluate(`document.querySelector('#toolDrawer .tool[aria-pressed="true"]').dataset.tool`), 'pen')
-  window.setSize(420, 540)
+  window.setSize(550, 540)
   await until('narrow palette reflows', () => evaluate('getComputedStyle(document.querySelector("#palette")).gridTemplateColumns.split(" ").length === 4'))
   await click('#paletteToggle')
   await click('.swatch:nth-child(5)')
