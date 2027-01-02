@@ -364,6 +364,7 @@ window.hundun = {
     stage: (id, revision, history) => ipcRenderer.invoke('fast-image:stage', id, revision, history),
     bookmarks: (id, entries) => ipcRenderer.invoke('fast-image:bookmarks', id, entries),
     write: (id, revision, bytes, live) => ipcRenderer.invoke('fast-image:write', id, revision, bytes, live),
+    saveDiagnostic: (id, code) => ipcRenderer.invoke('fast-image:save-diagnostic', id, code),
     assetAdd: (bytes) => ipcRenderer.invoke('fast-image:asset-add', bytes),
     assetRead: (id) => ipcRenderer.invoke('fast-image:asset-read', id),
     close: (id) => ipcRenderer.invoke('fast-image:close', id),

@@ -10,6 +10,7 @@ export default {
   // 卡带信息
   cartridge: {
     running: 'Running',
+    parked: 'Suspended',
     idle: 'Idle',
     alreadyRunning: 'ALREADY RUNNING',
     alreadyRunningMsg: '<strong>{name}</strong> is already running!<br>Only one instance allowed.',

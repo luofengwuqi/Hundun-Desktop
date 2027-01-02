@@ -1,6 +1,7 @@
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { FastImageService, fastImageExtensions } = require('./fast-image-service')
+const { diagnosticCode, recordDiagnostic } = require('./diagnostics')
 
 function pdfAssets(app) {
   const packaged = app.isPackaged
@@ -20,7 +21,8 @@ function pdfAssets(app) {
 }
 
 function registerFastImageIPC({ app, ipcMain, dialog, BrowserWindow, shell, getPluginId }) {
-  const service = new FastImageService(path.join(app.getPath('userData'), 'plugins', 'fast-image'))
+  const userData = app.getPath('userData')
+  const service = new FastImageService(path.join(userData, 'plugins', 'fast-image'))
   const tracked = new WeakSet()
   const opener = shell || require('electron').shell
   const handle = (name, handler) => {
@@ -48,6 +50,9 @@ function registerFastImageIPC({ app, ipcMain, dialog, BrowserWindow, shell, getP
         if (sender.isDestroyed()) service.close(owner)
         return { ok: true, data }
       } catch (error) {
+        if (name === 'stage' || name === 'write') {
+          recordDiagnostic(userData, 'fast-image', error.fastImagePhase || name, diagnosticCode(error, 'IO_ERROR'))
+        }
         return { ok: false, error: error.code || 'IO_ERROR' }
       }
     })
@@ -79,6 +84,12 @@ function registerFastImageIPC({ app, ipcMain, dialog, BrowserWindow, shell, getP
   handle('stage', (owner, _sender, id, revision, history) => service.stage(owner, id, revision, history))
   handle('bookmarks', (owner, _sender, id, entries) => service.setBookmarks(owner, id, entries))
   handle('write', (owner, _sender, id, revision, bytes, live) => service.write(owner, id, revision, bytes, live))
+  handle('save-diagnostic', (owner, _sender, id, code) => {
+    service.document(owner, id)
+    if (code === 'ENCODE_FAILED' || code === 'WRITE_STALE') {
+      recordDiagnostic(userData, 'fast-image', code === 'ENCODE_FAILED' ? 'encode' : 'write-result', code)
+    }
+  })
   handle('asset-add', (_owner, _sender, bytes) => service.addAsset(bytes))
   handle('asset-read', (_owner, _sender, id) => service.readAsset(id))
   handle('close', (owner, _sender, id) => service.close(owner, id))

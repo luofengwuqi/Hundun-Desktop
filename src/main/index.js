@@ -714,11 +714,6 @@ function registerPluginManagerIPC() {
     return pluginManager.getRunningPlugins()
   })
 
-  // 相对发送方会话"在别处运行"的插件 (徽章 + 冲突拦截用, 决策45)
-  ipcMain.handle('plugin-manager:getForeign', async (event) => {
-    return pluginManager.getForeignPlugins(pluginManager.sessionForSender(event.sender))
-  })
-
   // 全局被占用的插件 (存在插件窗口 = 运行中, 设置页状态用, 决策46)
   ipcMain.handle('plugin-manager:getOccupied', async () => {
     return pluginManager.getOccupiedPlugins()

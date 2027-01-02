@@ -159,7 +159,7 @@ body {
 
 /* CRT 关机 (决策80 补充): 进入子程序时, 母程序界面纵向收束成一条过曝亮线再消失 */
 .console.crt-off {
-  animation: crtOff 200ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  animation: crtOff 200ms cubic-bezier(0.4, 0, 0.2, 1);
   transform-origin: center center;
 }
 
@@ -1686,6 +1686,12 @@ svg.slot-btn-icon {
   box-shadow:
     0 0 0 1.5px rgba(253, 246, 228, 0.8),
     0 1px 3px rgba(90, 30, 10, 0.45);
+}
+
+.cartridge-running.cartridge-parked {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  box-shadow: 0 0 0 1px var(--border-color);
 }
 
 /* ---- 底栏行: 旋钮 + 待装帧的空位 ---- */

@@ -379,6 +379,24 @@ app.whenReady().then(async () => {
   const appVue = fs.readFileSync(path.join(__dirname, '../src/renderer/App.vue'), 'utf8')
   const mainCss = fs.readFileSync(path.join(__dirname, '../src/renderer/assets/styles/main.css'), 'utf8')
   const mainJs = fs.readFileSync(path.join(__dirname, '../src/main/index.js'), 'utf8')
+  await mainWindow.webContents.insertCSS(mainCss)
+  const motherCrtRecovered = await mainWindow.webContents.executeJavaScript(`
+    (async () => {
+      const root = document.createElement('div')
+      root.className = 'console crt-off'
+      document.body.append(root)
+      try {
+        const animation = root.getAnimations().find(animation => animation.animationName === 'crtOff')
+        if (!animation) return false
+        animation.finish()
+        await animation.finished
+        return root.classList.contains('crt-off') && getComputedStyle(root).transform === 'none'
+      } finally {
+        root.remove()
+      }
+    })()
+  `, true)
+  check('K. 母窗口未收到恢复消息时关机动画不残留亮线', motherCrtRecovered)
   check('J. 母程序含最小化按钮 (.header-min-btn)', /header-min-btn/.test(appVue) && /header-min-btn/.test(mainCss))
   check('J. 母程序最小化走 window-minimize IPC', /window-minimize/.test(appVue) && /ipcMain\.on\('window-minimize'/.test(mainJs))
 

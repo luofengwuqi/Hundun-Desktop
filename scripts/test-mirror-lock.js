@@ -16,12 +16,14 @@
  *   5. 接管后 A 再启动同一插件 → 被正确拒绝 (B 真在跑)
  *   6. 最小化的子程序仍算占用 (任务栏可恢复, 不能被抢)
  */
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, ipcMain, dialog } = require('electron')
 const path = require('path')
 const os = require('os')
 const fs = require('fs')
 const { PluginManager } = require('../src/main/plugin-manager')
 const { MirrorManager } = require('../src/main/mirror-manager')
+const { registerSoundSettingsIPC } = require('../src/main/sound-settings')
+const { registerFastImageIPC } = require('../src/main/fast-image-ipc')
 
 // 隔离 userData
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'mirrorlock-')))
@@ -52,10 +54,13 @@ const mkWin = (label) => {
 }
 
 app.whenReady().then(async () => {
+  ipcMain.on('settings:get-sync', event => { event.returnValue = {} })
   const winA = mkWin('main')
   await sleep(500)
 
   const pm = new PluginManager(winA)
+  registerSoundSettingsIPC()
+  registerFastImageIPC({ app, ipcMain, dialog, BrowserWindow, getPluginId: contents => pm._getWindowPluginId(contents) })
   const mgr = new MirrorManager({
     pluginManager: pm,
     createWindow: (label) => {
@@ -163,7 +168,44 @@ app.whenReady().then(async () => {
     !!oldCalc && oldCalc.isDestroyed() && pm.getPluginWindow('calculator') !== oldCalc,
     `oldDestroyed=${!!oldCalc && oldCalc.isDestroyed()}`)
 
+  winB.close()
+  await sleep(300)
+  await pm.launchPluginWithTransition('fast-image', {}, sessA)
+  await pm.returnToParent('fast-image')
+  const parkedImage = pm.getPluginWindow('fast-image')
+  mgr.open()
+  const newMirror = mgr.getMirror()
+  await sleep(500)
+  const snapshot = await newMirror.webContents.executeJavaScript(`
+    window.electronAPI.onPluginStateChanged(state => { window.lastForeignState = state })
+    window.electronAPI.getForeignPluginState()
+  `)
+  check('9. 挂起 FastImage 后新开的镜像识别挂起卡带，不标运行中',
+    JSON.stringify(snapshot) === '{"running":[],"parked":["fast-image"]}', JSON.stringify(snapshot))
+  check('9. FastImage 仍留在原会话且不显示子窗口',
+    pm.getPluginOwner('fast-image') === sessA && !parkedImage.isVisible())
+
+  await pm.launchPluginWithTransition('fast-image', {}, sessA)
+  let update = await newMirror.webContents.executeJavaScript('window.lastForeignState')
+  check('9. 原会话继续使用后镜像改标运行中',
+    JSON.stringify(update) === '{"running":["fast-image"],"parked":[]}', JSON.stringify(update))
+  await pm.returnToParent('fast-image')
+  await newMirror.webContents.executeJavaScript('window.electronAPI.releaseParkedSlot("fast-image")')
+  await sleep(100)
+  update = await newMirror.webContents.executeJavaScript('window.lastForeignState')
+  check('9. 镜像不能清除对方的挂起插槽',
+    update?.parked.includes('fast-image'))
+  await winA.webContents.executeJavaScript('window.electronAPI.releaseParkedSlot("fast-image")')
+  await sleep(100)
+  update = await newMirror.webContents.executeJavaScript('window.lastForeignState')
+  check('9. 原会话弹出卡带后清除标记但保留缓存窗口',
+    JSON.stringify(update) === '{"running":[],"parked":[]}' &&
+      pm.getPluginWindow('fast-image') === parkedImage && !parkedImage.isDestroyed(), JSON.stringify(update))
+
   const passed = results.filter(Boolean).length
   console.log(`\n结果: ${passed}/${results.length} 通过`)
   app.exit(passed === results.length ? 0 : 1)
+}).catch(error => {
+  console.error(error)
+  app.exit(1)
 })

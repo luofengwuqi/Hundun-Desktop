@@ -1221,9 +1221,14 @@
       const layout = pageLayout(this.pages, history)
       if (this.file.format !== 'pdf') {
         const page = layout[0]
+        const model = await this.model(0, history)
         const surface = canvas(page.width, page.height)
-        drawPage(surface.getContext('2d'), await this.model(0, history), page)
-        return await encodeCanvas(surface, `image/${this.file.format}`)
+        try {
+          drawPage(surface.getContext('2d'), model, page)
+          return await encodeCanvas(surface, `image/${this.file.format}`)
+        } finally {
+          surface.width = 0
+        }
       }
 
       const pdfLib = require(this.assets.pdfLib)

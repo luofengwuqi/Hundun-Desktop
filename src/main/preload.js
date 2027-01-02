@@ -131,8 +131,8 @@ window.electronAPI = {
   isPluginRunning: (pluginId) => ipcRenderer.invoke('plugin-manager:isRunning', pluginId),
   getRunningPlugins: () => ipcRenderer.invoke('plugin-manager:getRunning'),
   getActivePlugin: () => ipcRenderer.invoke('plugin-manager:getActive'),
-  // 相对本窗口会话"在别处运行"的插件 (镜像徽章/冲突拦截, 决策45)
-  getForeignPlugins: () => ipcRenderer.invoke('plugin-manager:getForeign'),
+  getForeignPluginState: () => ipcRenderer.invoke('plugin-manager:getForeignState'),
+  releaseParkedSlot: (pluginId) => ipcRenderer.send('plugin-manager:releaseParkedSlot', pluginId),
   // 全局运行中 (存在插件窗口) 的插件 — 设置页实时状态 (决策46)
   getOccupiedPlugins: () => ipcRenderer.invoke('plugin-manager:getOccupied'),
   // 排序/移除/恢复/安装等配置变更 (其他窗口发起时收到, 决策46)
@@ -159,9 +159,9 @@ window.electronAPI = {
     ipcRenderer.on('window-role-changed', handler)
     return () => ipcRenderer.removeListener('window-role-changed', handler)
   },
-  // "在别处运行的插件"列表变化推送
+  // 其他会话的运行与挂起状态
   onPluginStateChanged: (callback) => {
-    const handler = (event, foreignIds) => callback(foreignIds)
+    const handler = (event, state) => callback(state)
     ipcRenderer.on('plugin-state-changed', handler)
     return () => ipcRenderer.removeListener('plugin-state-changed', handler)
   },

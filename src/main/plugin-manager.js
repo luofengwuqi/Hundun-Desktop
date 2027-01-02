@@ -10,7 +10,7 @@
  * 6. 过渡动画协调（跨窗口切换）
  */
 
-const { BrowserWindow, ipcMain, screen } = require('electron')
+const { app, BrowserWindow, ipcMain, screen } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { getDatabase } = require('./database')
@@ -19,6 +19,7 @@ const { checkPlatformSupport } = require('./platform-support')
 // 决策77: 系统「打开方式」要求的待打开文件, 以启动参数形式交给 plugin-preload
 const { OPEN_FILE_ARG_PREFIX } = require('./open-with')
 const { resetWebContentsZoom } = require('./zoom-guard')
+const { diagnosticCode, recordDiagnostic } = require('./diagnostics')
 const PluginLoader = require(fs.existsSync(path.join(__dirname, 'plugin-loader.js'))
   ? './plugin-loader'
   : '../shared/plugin-loader')
@@ -285,15 +286,33 @@ class PluginManager {
     return this.getOccupiedPlugins().filter(id => this.pluginOwner.get(id) !== target)
   }
 
+  getForeignPluginState(session) {
+    const parked = []
+    for (const owner of this.sessions.values()) {
+      const pluginId = owner.activePluginId
+      const win = this.windows.get(pluginId)
+      if (owner !== session && this.pluginOwner.get(pluginId) === owner &&
+          win && !win.isDestroyed() && this.parkedPlugins.has(pluginId)) {
+        parked.push(pluginId)
+      }
+    }
+    return { running: this.getForeignPlugins(session), parked }
+  }
+
+  releaseParkedSlot(session, pluginId) {
+    if (!session || session.activePluginId !== pluginId ||
+        this.pluginOwner.get(pluginId) !== session || !this.parkedPlugins.has(pluginId)) return
+    session.activePluginId = null
+    this._broadcastPluginState()
+  }
+
   /**
-   * 向每个母窗口推送"别处运行的插件"列表 (会话视角不同, 内容不同)
+   * 向每个母窗口推送其他会话的运行与挂起状态。
    */
   _broadcastPluginState() {
-    const occupied = this.getOccupiedPlugins()
     for (const session of this.sessions.values()) {
       if (!session.main || session.main.isDestroyed()) continue
-      const foreign = occupied.filter(id => this.pluginOwner.get(id) !== session)
-      session.main.webContents.send('plugin-state-changed', foreign)
+      session.main.webContents.send('plugin-state-changed', this.getForeignPluginState(session))
     }
   }
 
@@ -360,6 +379,15 @@ class PluginManager {
       if (active) this.editingPlugins.add(pluginId)
       else this.editingPlugins.delete(pluginId)
       return true
+    })
+
+    ipcMain.handle('plugin-manager:getForeignState', event => {
+      return this.getForeignPluginState(this.sessionForSender(event.sender))
+    })
+
+    ipcMain.on('plugin-manager:releaseParkedSlot', (event, pluginId) => {
+      const win = BrowserWindow.fromWebContents(event.sender)
+      this.releaseParkedSlot(this.sessions.get(win), pluginId)
     })
 
     // 插件 -> 主进程：获取所有已安装插件
@@ -606,6 +634,7 @@ class PluginManager {
    */
   _resetPluginCrtState(win) {
     if (!win || win.isDestroyed()) return Promise.resolve()
+    try { win.setOpacity(1) } catch (_) {}
     try {
       if (!win.webContents || win.webContents.isDestroyed()) return Promise.resolve()
       return win.webContents.executeJavaScript(`
@@ -616,9 +645,7 @@ class PluginManager {
           var root = document.querySelector('.fasttxt-app, .task-app, .music-app, .fastimage-app, .app')
           if (!root) root = document.body
           if (root) {
-            root.classList.remove('hundun-crt-on', 'hundun-crt-off')
-            root.style.transform = ''
-            root.style.filter = ''
+            root.classList.remove('hundun-crt-preparing', 'hundun-crt-on', 'hundun-crt-off')
           }
           return 0
         })()
@@ -802,6 +829,7 @@ class PluginManager {
         }
         // 重新出场: 解除停放 (决策65)
         this.parkedPlugins.delete(pluginId)
+        if (!deferShow && targetSession) targetSession.activePluginId = pluginId
         // 从隐藏/最小化恢复 → 重新算作占用, 同步给其他母窗口 (决策65)
         this._broadcastPluginState()
         // 决策77/80: 复用已有窗口时, 只能靠事件把要打开的文件送进去
@@ -999,6 +1027,8 @@ class PluginManager {
           }
           /* 进入时的 CRT 开机 (与退出对称): 页面从一条亮线纵向展开 */
           .hundun-crt-on { animation: hundun-crt-on 260ms cubic-bezier(0.2, 0, 0.4, 1) forwards !important; }
+          .hundun-crt-preparing { animation: hundun-crt-on 260ms cubic-bezier(0.2, 0, 0.4, 1) 150ms backwards !important; }
+          .hundun-crt-preparing, .hundun-crt-on, .hundun-crt-off { transform-origin: center center; }
           @keyframes hundun-crt-on {
             0%   { transform: scaleY(0.006) scaleX(0.4); filter: brightness(5) saturate(0.4); }
             45%  { transform: scaleY(0.03) scaleX(1); filter: brightness(2.4) saturate(0.8); }
@@ -1022,7 +1052,7 @@ class PluginManager {
                 document.documentElement.classList.add('hundun-crt-squashed')
                 const el = window.__hundunCrtRoot()
                 if (el) {
-                  el.classList.remove('hundun-crt-on')
+                  el.classList.remove('hundun-crt-preparing', 'hundun-crt-on')
                   el.classList.add('hundun-crt-off')
                 }
               })
@@ -1040,9 +1070,7 @@ class PluginManager {
             if (!el) return
             window.__hundunTransitionClosing = false
             clearTimeout(window.__hundunCrtOnTimer)
-            el.style.transform = ''
-            el.style.filter = ''
-            el.classList.remove('hundun-crt-on', 'hundun-crt-off')
+            el.classList.remove('hundun-crt-preparing', 'hundun-crt-on', 'hundun-crt-off')
             void el.offsetWidth
             el.classList.add('hundun-crt-on')
             window.__hundunCrtOnTimer = setTimeout(function () {
@@ -1240,7 +1268,10 @@ class PluginManager {
     if (!pluginWindow.isDestroyed() && this.pluginPinStates.get(pluginId)) {
       try { pluginWindow.setAlwaysOnTop(true, 'screen-saver') } catch (_) {}
     }
-    if (pluginWindow.isDestroyed()) return { success: false, error: `插件 "${pluginId}" 的窗口已关闭` }
+    if (pluginWindow.isDestroyed() || (!pluginWindow.isVisible() && !pluginWindow.isMinimized())) {
+      this._recoverMainWindowIfIdle(targetSession, 'plugin reveal failed')
+      return { success: false, error: `无法显示插件 "${pluginId}" 的窗口` }
+    }
     pluginWindow.focus()
     
     if (targetSession) targetSession.activePluginId = pluginId
@@ -1315,7 +1346,7 @@ class PluginManager {
       // 通知本会话母程序播放「开机」动画 (蒙版向上滑出)
       sessionMain.webContents.send('transition:exit')
     }
-    // 子程序已离开屏幕 → 对镜像窗口而言该应用不再"在别处运行" (决策65)
+    // 子程序离开屏幕后，其他会话看到插槽卡带已挂起。
     this._broadcastPluginState()
 
     // 母程序蒙版退出动画 (渲染层 300ms) 结束后收尾
@@ -1377,10 +1408,13 @@ class PluginManager {
         }
         if (!el) el = document.body
         if (el) {
-          el.classList.remove('hundun-crt-on', 'hundun-crt-off')
-          el.style.transformOrigin = 'center center'
-          el.style.transform = 'scaleY(0.006) scaleX(0.4)'
-          el.style.filter = 'brightness(5) saturate(0.4)'
+          el.classList.remove('hundun-crt-preparing', 'hundun-crt-on', 'hundun-crt-off')
+          void el.offsetWidth
+          el.classList.add('hundun-crt-preparing')
+          window.__hundunCrtOnTimer = setTimeout(function () {
+            document.documentElement.classList.remove('hundun-crt-squashed')
+            el.classList.remove('hundun-crt-preparing')
+          }, 450)
         }
         return 0
       })()
@@ -1388,7 +1422,7 @@ class PluginManager {
   }
 
   /**
-   * CRT 开机展开脚本: 清掉内联压扁样式 → 播放 .hundun-crt-on (260ms) → 动画结束后
+   * CRT 开机展开脚本: 从候场切换到 .hundun-crt-on (260ms) → 动画结束后
    * 再恢复 html/body 的插件背景 (展开过程中背景必须保持透明, 否则下半段又露灰)。
    */
   _crtExpandJs () {
@@ -1404,9 +1438,7 @@ class PluginManager {
         if (!el) el = document.body
         if (!el) return 0
         clearTimeout(window.__hundunCrtOnTimer)
-        el.style.transform = ''
-        el.style.filter = ''
-        el.classList.remove('hundun-crt-on', 'hundun-crt-off')
+        el.classList.remove('hundun-crt-preparing', 'hundun-crt-on', 'hundun-crt-off')
         void el.offsetWidth
         el.classList.add('hundun-crt-on')
         window.__hundunCrtOnTimer = setTimeout(function () {
@@ -1420,13 +1452,16 @@ class PluginManager {
 
   /**
    * 子窗口淡入 (决策80): 页面加载完 → 根元素压扁成亮线 → show → CRT 开机展开。
-   * 失败 (页面加载失败 / 超时 / 窗口已销毁) 则走同样的压扁路径兜底, 绝不直接 show 整块底色。
+   * 页面加载失败或超时直接显示，不把窗口留在透明或压扁状态。
    * 返回的 Promise 在窗口 show() 之后 resolve (调用方依赖「返回即可见」的语义)。
    * @param {BrowserWindow} win
    * @returns {Promise<void>}
    */
   _fadeInPluginWindow (win, boundsAfterShow = null) {
     if (!win || win.isDestroyed()) return Promise.resolve()
+    const report = (event, error) => recordDiagnostic(
+      app.getPath('userData'), 'windows', event, diagnosticCode(error, 'TRANSITION_FAILED')
+    )
     return new Promise((resolve) => {
       try {
         win.setOpacity(0)
@@ -1443,53 +1478,63 @@ class PluginManager {
             if (onClosed) win.removeListener('closed', onClosed)
           } catch (_) {}
         }
-        // 统一的出场: 压扁 (已压扁则幂等) → show → 开机展开。
-        // 兜底路径 (超时 / 加载失败) 也走这里, 保证任何情况下都不会 show 出一整块灰。
-        const enter = () => {
+        const enter = async (fallback) => {
           if (settled || win.isDestroyed()) return
           settled = true
           cleanup()
-          // 压扁 EJ 也要有超时: 页面 JS 若被阻塞 (大量同步初始化), EJ 的 Promise 可能很久不 resolve,
-          // 不能让窗口一直不显示。400ms 内没落地就直接 show (squashed 类多半已加上, body 已透明)。
-          const squash = Promise.race([
-            Promise.resolve().then(() => win.webContents.executeJavaScript(this._crtSquashJs())).catch(() => {}),
-            new Promise((r) => setTimeout(r, 400))
-          ])
-          squash.finally(() => {
-            if (win.isDestroyed()) { resolve(); return }
+          let squashTimer
+          try {
+            if (fallback) {
+              report('plugin-reveal', fallback)
+            } else {
+              await Promise.race([
+                win.webContents.executeJavaScript(this._crtSquashJs()),
+                new Promise((_, reject) => {
+                  squashTimer = setTimeout(() => reject(new Error('SQUASH_TIMEOUT')), 400)
+                })
+              ])
+            }
+          } catch (error) {
+            report('plugin-prepare', error)
+            fallback = true
+          } finally {
+            clearTimeout(squashTimer)
+          }
+          try {
+            if (win.isDestroyed()) return
+            try { win.setOpacity(1) } catch (_) {}
             if (win.isMinimized()) win.restore()
             win.show()
             // Wayland 下对隐藏窗口 setBounds 会被 clamp 到 minWidth/minHeight 且不可逆,
             // 定位/定尺寸必须放在 show 之后 (X11/Windows 下同样生效)。
             if (boundsAfterShow) { try { win.setBounds(boundsAfterShow) } catch (_) {} }
             try { win.focus() } catch (_) {}
-            resolve()
             // show 之后的下一帧再开机展开 (给合成器一帧把压扁态画出来)
-            setTimeout(() => {
+            if (!fallback) setTimeout(async () => {
               if (win.isDestroyed()) return
-              try { win.webContents.executeJavaScript(this._crtExpandJs()).catch(() => {}) } catch (_) {}
+              try {
+                await win.webContents.executeJavaScript(this._crtExpandJs())
+              } catch (error) {
+                if (!win.isDestroyed()) report('plugin-expand', error)
+              }
             }, 30)
-          })
+          } catch (error) {
+            report('plugin-reveal', error)
+          } finally {
+            resolve()
+          }
         }
         const start = () => {
           if (settled || win.isDestroyed()) return
           console.log(`[PluginManager] fade-in start: ${win.webContents.getURL()}`)
           enter()
-          // setOpacity 在 Wayland 下无效, 在其他平台提供 180ms 的淡入
-          const started = Date.now()
-          const total = 180
-          const tick = () => {
-            if (win.isDestroyed()) return
-            const progress = Math.min(1, (Date.now() - started) / total)
-            const eased = 1 - Math.pow(1 - progress, 3)
-            win.setOpacity(eased)
-            if (progress < 1) setTimeout(tick, 16)
-          }
-          tick()
         }
-        // 兜底: 页面迟迟不加载 / 加载失败时不能让窗口永远不显示
-        fallbackTimer = setTimeout(() => { console.warn('[PluginManager] fade-in fallback (timeout)'); enter() }, 5000)
-        onFail = () => { console.warn('[PluginManager] fade-in fallback (did-fail-load)'); enter() }
+        fallbackTimer = setTimeout(() => enter(new Error('LOAD_TIMEOUT')), 5000)
+        onFail = (_event, code, _description, _url, isMainFrame) => {
+          if (isMainFrame && code !== -3) {
+            enter(new Error('LOAD_FAILED'))
+          }
+        }
         win.webContents.on('did-fail-load', onFail)
         onClosed = () => {
           if (settled) return
@@ -1510,7 +1555,8 @@ class PluginManager {
           start()
         }
       } catch (error) {
-        console.warn('[PluginManager] fade-in unavailable, showing directly:', error.message)
+        report('plugin-reveal', error)
+        try { win.setOpacity(1) } catch (_) {}
         try { win.show() } catch (_) {}
         resolve()
       }
@@ -1591,7 +1637,9 @@ class PluginManager {
     if (plugin && plugin.state === PluginState.SUSPENDED && pluginWindow && !pluginWindow.isDestroyed()) {
       this.parkedPlugins.delete(pluginId) // 重新出场 (决策65)
       if (show) {
-        this._hideMainForPlugin(this.pluginOwner.get(pluginId))
+        const owner = this.pluginOwner.get(pluginId)
+        if (owner) owner.activePluginId = pluginId
+        this._hideMainForPlugin(owner)
         this._resetPluginCrtState(pluginWindow)
         pluginWindow.show()
         // 重新应用置顶状态（show() 会重置 always-on-top）
@@ -1602,6 +1650,7 @@ class PluginManager {
       }
       plugin.state = PluginState.RUNNING
       this._emit('plugin-resumed', { pluginId })
+      if (show) this._broadcastPluginState()
       console.log(`[PluginManager] Plugin resumed: ${pluginId}`)
     }
   }

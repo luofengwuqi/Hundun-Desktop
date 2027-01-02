@@ -70,6 +70,7 @@
               <div class="cartridge-title">{{ plugin.name }}</div>
               <div class="cartridge-id">#{{ String(idx + 1).padStart(3, '0') }}</div>
               <div v-if="foreignIds.includes(plugin.id)" class="cartridge-running">{{ t('cartridge.running') }}</div>
+              <div v-else-if="foreignParkedIds.includes(plugin.id)" class="cartridge-running cartridge-parked">{{ t('cartridge.parked') }}</div>
             </div>
           </div>
         </div>
@@ -266,6 +267,11 @@ const isMirror = computed(() => windowRole.value === 'mirror')
 const mirrorActive = ref(false)
 // 在**其他窗口**运行中的插件 (卡带徽章 + 冲突拦截)
 const foreignIds = ref([])
+const foreignParkedIds = ref([])
+
+watch(() => slotPlugin.value?.id, (pluginId, previousId) => {
+  if (previousId && previousId !== pluginId) window.electronAPI?.releaseParkedSlot(previousId)
+})
 
 // 弹窗状态
 const modalVisible = ref(false)
@@ -1149,19 +1155,19 @@ const releaseSlot = (pluginId) => {
 // 写入"在别处运行"的列表, 并自愈插槽 (决策65 修订):
 // 插槽里的卡带一旦出现在 foreign 列表里, 说明它已被另一个窗口接手 ——
 // 实例已不在本会话, 插槽必须收回, 否则界面上会出现「两边都装着同一个应用」。
-const applyForeignIds = (ids) => {
-  const list = Array.isArray(ids) ? ids : []
+const applyForeignState = (state) => {
+  const list = state?.running ?? []
   foreignIds.value = list
+  foreignParkedIds.value = state?.parked ?? []
   if (slotPlugin.value && list.includes(slotPlugin.value.id)) {
     releaseSlot(slotPlugin.value.id)
   }
 }
 
-// 拉取"在别处运行"的插件列表 (启动时初始化; 之后靠推送刷新)
-const refreshForeignPlugins = async () => {
+const refreshForeignState = async () => {
   try {
-    if (window.electronAPI && window.electronAPI.getForeignPlugins) {
-      applyForeignIds(await window.electronAPI.getForeignPlugins())
+    if (window.electronAPI?.getForeignPluginState) {
+      applyForeignState(await window.electronAPI.getForeignPluginState())
     }
   } catch (e) {
     console.warn('[App] Failed to load foreign plugins:', e)
@@ -1257,17 +1263,15 @@ onMounted(async () => {
     console.warn('[App] Failed to register transition handlers:', e)
   }
 
-  // 在别处运行的插件 (徽章 + 冲突拦截)
-  await refreshForeignPlugins()
+  // 其他会话的卡带状态 (徽章 + 运行冲突拦截)
   try {
     if (window.electronAPI && window.electronAPI.onPluginStateChanged) {
-      unsubscribePluginState = window.electronAPI.onPluginStateChanged((ids) => {
-        applyForeignIds(ids)
-      })
+      unsubscribePluginState = window.electronAPI.onPluginStateChanged(applyForeignState)
     }
   } catch (e) {
     console.warn('[App] Failed to register plugin-state handler:', e)
   }
+  await refreshForeignState()
 
   // 本窗口的插件实例被别的窗口接手 → 收回插槽卡带 (决策65)
   // 否则会出现「两边插槽都装着同一个应用」的假象

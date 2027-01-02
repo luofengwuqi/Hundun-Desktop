@@ -1733,10 +1733,20 @@
             await this.stage(revision, history)
           }
           if (!live && revision !== this.revision) continue
-          const bytes = await documentModel.encode(history)
+          let bytes
+          try {
+            bytes = await documentModel.encode(history)
+          } catch (error) {
+            this.call('saveDiagnostic', documentModel.file.id, 'ENCODE_FAILED').catch(() => {})
+            console.warn('[FastImage] Failed to encode original:', error)
+            throw new Error('ENCODE_FAILED')
+          }
           if (!live && revision !== this.revision) continue
           const result = await this.call('write', documentModel.file.id, revision, bytes, live)
-          if (result.savedRevision < revision && revision === this.revision) throw new Error('WRITE_STALE')
+          if (result.savedRevision < revision && revision === this.revision) {
+            this.call('saveDiagnostic', documentModel.file.id, 'WRITE_STALE').catch(() => {})
+            throw new Error('WRITE_STALE')
+          }
           this.savedRevision = result.savedRevision
         }
         this.saveStatus.classList.remove('failed')

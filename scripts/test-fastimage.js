@@ -58,6 +58,27 @@ async function verifyBookmarks(manager, libraryDir) {
   })()`)
   const card = '.bookmark-card[data-page="1"]'
   const target = `${card} .bookmark-target`
+  const longMouseName = '重点：子网掩码、网络地址和可用 IP 范围'
+  const longKeyboardName = 'IPv4SubnetMaskAndNetworkPrefixWithNoSpaces1234567890'
+  const rename = label => evaluate(`
+    document.querySelector('#bookmarkName').value = ${JSON.stringify(label)};
+    document.querySelector('#bookmarkRenameForm').requestSubmit()
+  `)
+  const wrapsInCard = (label, shortHeight) => evaluate(`(() => {
+    const button = document.querySelector('${target}')
+    const card = button.closest('.bookmark-card')
+    const edit = card.querySelector('.bookmark-edit')
+    const range = document.createRange()
+    range.selectNode(button.firstChild)
+    const lines = [...range.getClientRects()]
+    const bounds = button.getBoundingClientRect()
+    const page = button.querySelector('span').getBoundingClientRect()
+    return button.firstChild.textContent === ${JSON.stringify(label)} &&
+      lines.length > 1 && card.getBoundingClientRect().height > ${shortHeight} &&
+      lines.every(line => line.left >= bounds.left && line.right <= bounds.right + 1 && line.bottom <= page.top + 1) &&
+      !edit.hidden && edit.getBoundingClientRect().left >= bounds.right - 1 &&
+      document.querySelector('#bookmarksList').scrollWidth === document.querySelector('#bookmarksList').clientWidth
+  })()`)
   const open = async () => {
     await until('bookmark fixture listed', () => evaluate(`!!document.querySelector('[data-file-name="bookmarks.pdf"]')`))
     await click('[data-file-name="bookmarks.pdf"]')
@@ -94,11 +115,12 @@ async function verifyBookmarks(manager, libraryDir) {
   await click(target)
   assert.ok((await readScroll()) < 5)
   assert.equal(await evaluate(`document.querySelector('${card} .bookmark-edit').hidden`), false)
+  const shortHeight = await evaluate(`document.querySelector('${card}').getBoundingClientRect().height`)
   await click(`${card} .bookmark-edit`)
   assert.equal(await evaluate('document.querySelector("#bookmarkRenameDialog").open'), true)
   assert.ok((await readScroll()) < 5)
-  await evaluate(`document.querySelector('#bookmarkName').value = 'Mouse name'; document.querySelector('#bookmarkRenameForm').requestSubmit()`)
-  await until('mouse rename saved', () => evaluate(`document.querySelector('${target}').textContent.includes('Mouse name')`))
+  await rename(longMouseName)
+  await until('long bookmark wraps in docked panel', () => wrapsInCard(longMouseName, shortHeight))
   await evaluate(`(() => {
     const viewport = document.querySelector('#viewport')
     const original = viewport.scrollTo.bind(viewport)
@@ -121,15 +143,15 @@ async function verifyBookmarks(manager, libraryDir) {
   assert.equal(await evaluate('document.activeElement.id'), 'bookmarksPanel')
   assert.equal(await evaluate('document.querySelector("#bookmarksToggle").ariaExpanded'), 'true')
   await key('m')
-  await evaluate(`document.querySelector('#bookmarkName').value = 'Keyboard name'; document.querySelector('#bookmarkRenameForm').requestSubmit()`)
-  await until('keyboard rename saved', () => evaluate(`document.querySelector('${target}').textContent.includes('Keyboard name')`))
+  await rename(longKeyboardName)
+  await until('unbroken bookmark wraps in drawer', () => wrapsInCard(longKeyboardName, shortHeight))
   await key('Enter')
   assert.equal(await evaluate('document.querySelector("#bookmarksToggle").ariaExpanded'), 'false')
   await click('#backBtn')
   await until('closed bookmark PDF', () => evaluate('!document.querySelector("#home").hidden'))
   assert.deepEqual(await fs.readFile(file), bytes)
   await open()
-  assert.ok(await evaluate(`document.querySelector('${target}').textContent.includes('Keyboard name')`))
+  assert.equal(await evaluate(`document.querySelector('${target}').firstChild.textContent`), longKeyboardName)
   await click('#bookmarksToggle')
   assert.equal(await evaluate(`document.querySelector('${card} .bookmark-edit').hidden`), true)
   await click(target)
@@ -170,7 +192,7 @@ async function verifyBookmarks(manager, libraryDir) {
   window.close()
   await until('bookmark fixture closed', () => window.isDestroyed())
   await fs.unlink(file)
-  console.log('PASS PDF bookmark selection, mouse/keyboard rename, smooth jump, responsive drawer, persistence, and delete/undo')
+  console.log('PASS PDF bookmarks: wrapping in panel and drawer, mouse/keyboard rename, smooth jump, persistence, and delete/undo')
 }
 
 function png(color, height = 360) {
@@ -243,6 +265,62 @@ async function verifyTransientRenameRetry(root) {
   assert.equal(attempts, 2)
   assert.deepEqual(await fs.readFile(target), update)
   console.log('PASS transient Windows rename conflicts retry and save')
+}
+
+async function verifySaveTransaction(root) {
+  const source = path.join(root, 'confirm.png')
+  const storage = path.join(root, 'confirm-store')
+  const original = png(0xff993300)
+  const first = png(0xff00bb33)
+  const second = png(0xff003399)
+  const history = { actions: [{ kind: 'move-pixels', page: 0, dx: 1, dy: 0 }], cursor: 1 }
+  await fs.writeFile(source, original)
+  const service = new FastImageService(storage)
+  const opened = await service.open(1, source)
+  const stateFile = service.document(1, opened.id).stateFile
+  await service.stage(1, opened.id, 1, history)
+  const rename = fs.rename
+  let replacements = 0
+  let blockConfirm = true
+  let changeDuringRetry = false
+  fs.rename = async (temporary, target) => {
+    if (target === source) {
+      replacements++
+      if (changeDuringRetry) {
+        await fs.writeFile(source, second)
+        throw Object.assign(new Error('File in use'), { code: 'EBUSY' })
+      }
+    }
+    if (target === stateFile && blockConfirm) {
+      const state = JSON.parse(await fs.readFile(temporary, 'utf8'))
+      if (state.savedRevision === 1 && !state.inFlight) {
+        throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' })
+      }
+    }
+    return rename(temporary, target)
+  }
+  try {
+    await assert.rejects(service.write(1, opened.id, 1, first), {
+      code: 'ENOSPC', fastImagePhase: 'confirm-write'
+    })
+    assert.deepEqual(await fs.readFile(source), first)
+    await assert.rejects(service.write(1, opened.id, 1, first), { code: 'ENOSPC' })
+    assert.equal(replacements, 1)
+    blockConfirm = false
+    assert.deepEqual(await service.write(1, opened.id, 1, first), { savedRevision: 1 })
+    const saved = JSON.parse(await fs.readFile(stateFile, 'utf8'))
+    assert.equal(saved.savedRevision, 1)
+    assert.equal(saved.inFlight, null)
+    assert.equal(replacements, 1)
+    await service.stage(1, opened.id, 2, { ...history, cursor: 0 })
+    changeDuringRetry = true
+    await assert.rejects(service.write(1, opened.id, 2, original), { code: 'SOURCE_CHANGED' })
+    assert.equal(replacements, 2)
+    assert.deepEqual(await fs.readFile(source), second)
+  } finally {
+    fs.rename = rename
+  }
+  console.log('PASS save confirmation retries without rewriting and rename retries preserve external changes')
 }
 
 function editScript(steps, page = 0) {
@@ -1465,17 +1543,32 @@ async function verifyThemeAndTransition(manager) {
   assert.ok(closed.opacity < 0.05)
   assert.notEqual(closed.transform, 'matrix(1, 0, 0, 1, 0, 0)')
 
-  const relaunched = await manager.launchPluginWithTransition('fast-image', { theme: 'dark' })
-  assert.equal(relaunched?.success, true)
+  const expand = manager._crtExpandJs
+  manager._crtExpandJs = () => 'throw new Error("Injected CRT expansion failure")'
+  try {
+    const relaunched = await manager.launchPluginWithTransition('fast-image', { theme: 'dark' })
+    assert.equal(relaunched?.success, true)
+  } finally {
+    await until('failed CRT expansion is logged', async () => {
+      const file = path.join(app.getPath('userData'), 'logs', 'diagnostics.jsonl')
+      const entries = await fs.readFile(file, 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error
+        return ''
+      })
+      return entries.includes('"event":"plugin-expand"')
+    })
+    manager._crtExpandJs = expand
+  }
   await until('reused FastImage window restored after CRT on', () => evaluate(
     `!document.documentElement.classList.contains('hundun-crt-squashed') && document.querySelector('.fastimage-app').className === 'fastimage-app'`
   ))
+  assert.equal(window.getOpacity(), 1)
   const reopened = await evaluate(`({
     light: document.body.classList.contains('light-mode'),
     background: getComputedStyle(document.querySelector('.fastimage-app')).backgroundColor
   })`)
   assert.deepEqual(reopened, { light: false, background: 'rgb(20, 20, 20)' })
-  console.log('PASS parent theme handoff, CRT off collapse, and clean reused-window reopen')
+  console.log('PASS parent theme handoff, CRT off collapse, and fallback after failed CRT expansion')
 }
 
 async function verifyDrawersAndPageEditing(manager, root, chooseFile) {
@@ -2738,6 +2831,11 @@ async function verifySaveFailureExit(manager, libraryDir, image) {
   } finally {
     fs.rename = rename
   }
+  const log = await fs.readFile(path.join(app.getPath('userData'), 'logs', 'diagnostics.jsonl'), 'utf8')
+  const entries = log.trim().split('\n').map(line => JSON.parse(line))
+  assert.ok(entries.some(entry => entry.component === 'fast-image' && entry.event === 'stage' && entry.code === 'ENOSPC'))
+  assert.ok(entries.some(entry => entry.component === 'fast-image' && entry.event === 'replace-original' && entry.code === 'EBUSY'))
+  assert.ok(!log.includes(filename))
 
   const reopened = await manager.startPlugin('fast-image')
   const evaluateReopened = code => reopened.webContents.executeJavaScript(code, true)
@@ -2750,7 +2848,23 @@ async function verifySaveFailureExit(manager, libraryDir, image) {
   console.log('PASS save failure keeps unstaged edits open, offers recovery after staging, and restores edits on reopen')
 }
 
+app.on('window-all-closed', () => {})
+
 let scratch
+let manager
+
+async function finish(exitCode) {
+  try {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy()
+    manager?.database.flush()
+    if (scratch) await fs.rm(scratch, { recursive: true, force: true, maxRetries: 3 })
+  } catch (error) {
+    console.error('FastImage test cleanup failed:', error)
+    exitCode = 1
+  }
+  app.exit(exitCode)
+}
+
 fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   scratch = root
   app.setPath('userData', root)
@@ -2762,6 +2876,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   }
   await verifyRecovery(root, image)
   await verifyTransientRenameRetry(root)
+  await verifySaveTransaction(root)
   await fs.writeFile(files.image, image)
   await fs.writeFile(files.jpeg, nativeImage.createFromBuffer(png(0xffffffff, 720)).toJPEG(95))
   const pdf = await PDFDocument.create()
@@ -2780,7 +2895,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
 
   const host = new BrowserWindow({ show: false, width: 800, height: 540 })
   await host.loadURL('data:text/html,HundunDesktop')
-  const manager = new PluginManager(host)
+  manager = new PluginManager(host)
   const libraryDir = path.join(root, 'plugins', 'fast-image', 'file')
   const openFolderCalls = []
   const testApp = { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..'), getPath: () => root }
@@ -2832,12 +2947,7 @@ fs.mkdtemp(path.join(os.tmpdir(), 'fast-image-test-')).then(async root => {
   await verifyTextAndPixelRotation(manager, root, file => { picked = file })
   await verifyPdfDualVersion(manager, root, file => { picked = file })
   await verifyThemeAndTransition(manager)
-  host.destroy()
-}).then(async () => {
-  await fs.rm(scratch, { recursive: true, force: true })
-  app.exit(0)
-}, async error => {
+}).then(() => finish(0), error => {
   console.error(error)
-  if (scratch) await fs.rm(scratch, { recursive: true, force: true })
-  app.exit(1)
+  return finish(1)
 })

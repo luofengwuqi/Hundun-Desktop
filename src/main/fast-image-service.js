@@ -124,8 +124,9 @@ async function readJSON(file, fallback) {
   }
 }
 
-async function renameWithRetry(source, target) {
+async function renameWithRetry(source, target, beforeRename) {
   for (let attempt = 0; ; attempt++) {
+    if (beforeRename) await beforeRename()
     try {
       await fs.rename(source, target)
       return
@@ -138,20 +139,18 @@ async function renameWithRetry(source, target) {
 
 async function atomicWrite(file, data, mode = 0o600, beforeRename) {
   const temporary = path.join(path.dirname(file), `.fast-image-${randomUUID()}.tmp`)
+  const handle = await fs.open(temporary, 'wx', mode)
   try {
-    const handle = await fs.open(temporary, 'wx', mode)
     try {
       await handle.writeFile(data)
       await handle.sync()
     } finally {
       await handle.close()
     }
-    if (beforeRename) await beforeRename()
-    await renameWithRetry(temporary, file)
-  } finally {
-    await fs.unlink(temporary).catch(error => {
-      if (error.code !== 'ENOENT') throw error
-    })
+    await renameWithRetry(temporary, file, beforeRename)
+  } catch (error) {
+    await fs.unlink(temporary).catch(() => {})
+    throw error
   }
 }
 
@@ -702,10 +701,23 @@ class FastImageService {
     })
   }
 
+  async confirmWrite(document, state) {
+    const { hash, revision } = state.inFlight
+    const saved = { ...state, sourceHash: hash, savedRevision: revision, inFlight: null }
+    try {
+      await atomicJSON(document.stateFile, saved)
+    } catch (error) {
+      error.fastImagePhase = 'confirm-write'
+      throw error
+    }
+    document.state = saved
+    return saved
+  }
+
   async write(owner, id, revision, output, live = false) {
     const document = this.document(owner, id)
     return await this.enqueue(document.path, async () => {
-      const state = document.state
+      let state = document.state
       if (!Number.isSafeInteger(revision) || revision > state.revision ||
         (revision !== state.revision && live !== true)) return { savedRevision: state.savedRevision }
       if (revision <= state.savedRevision) return { savedRevision: state.savedRevision }
@@ -715,22 +727,34 @@ class FastImageService {
 
       const file = await fs.lstat(document.path)
       if (!file.isFile()) throw fileError('SOURCE_CHANGED')
+      if (state.inFlight && digest(await fs.readFile(document.path)) === state.inFlight.hash) {
+        state = await this.confirmWrite(document, state)
+        if (revision <= state.savedRevision) return { savedRevision: state.savedRevision }
+      }
       await fs.access(document.path, constants.W_OK)
 
       const hash = digest(bytes)
       const inFlight = { hash, revision }
       const writing = { ...state, inFlight }
-      await atomicJSON(document.stateFile, writing)
+      try {
+        await atomicJSON(document.stateFile, writing)
+      } catch (error) {
+        error.fastImagePhase = 'prepare-write'
+        throw error
+      }
       document.state = writing
-      await atomicWrite(document.path, bytes, file.mode & 0o777, async () => {
-        if (!(await fs.lstat(document.path)).isFile() ||
-            digest(await fs.readFile(document.path)) !== state.sourceHash) {
-          throw fileError('SOURCE_CHANGED')
-        }
-      })
-      const saved = { ...writing, sourceHash: hash, savedRevision: revision, inFlight: null }
-      document.state = saved
-      await atomicJSON(document.stateFile, saved)
+      try {
+        await atomicWrite(document.path, bytes, file.mode & 0o777, async () => {
+          if (!(await fs.lstat(document.path)).isFile() ||
+              digest(await fs.readFile(document.path)) !== state.sourceHash) {
+            throw fileError('SOURCE_CHANGED')
+          }
+        })
+      } catch (error) {
+        error.fastImagePhase = 'replace-original'
+        throw error
+      }
+      await this.confirmWrite(document, writing)
       return { savedRevision: revision }
     })
   }

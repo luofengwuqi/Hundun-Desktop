@@ -10,6 +10,7 @@ export default {
   // 卡带信息
   cartridge: {
     running: '运行中',
+    parked: '已挂起',
     idle: '空闲',
     alreadyRunning: '已在运行',
     alreadyRunningMsg: '<strong>{name}</strong> 已在运行！<br>只允许一个实例。',
